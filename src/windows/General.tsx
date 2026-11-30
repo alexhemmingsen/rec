@@ -3,14 +3,20 @@ import { api, errorText, type AppInfo } from "../lib/api";
 import { tildify } from "../lib/format";
 import { ShortcutRecorder } from "../components/ShortcutRecorder";
 import { Toggle } from "../components/Toggle";
+import { SegmentedControl } from "../components/SegmentedControl";
 import { PermissionRow } from "./PermissionStatus";
 import { FfmpegRow, useFfmpeg } from "./FfmpegRow";
 import keyboardIcon from "../assets/icons/keyboard.svg";
 import stopIcon from "../assets/icons/stop.svg";
 import downloadIcon from "../assets/icons/download.svg";
 import openAtLoginIcon from "../assets/icons/open-at-login.svg";
+import annotationsIcon from "../assets/icons/annotations.svg";
+import delayIcon from "../assets/icons/delay.svg";
 
-/** Shortcuts, permissions, save folder, launching at startup and ffmpeg. */
+/** The longest "Annotations disappear after" delay; the same limit as in settings.rs. */
+const MAX_DELAY_SECS = 60;
+
+/** Shortcuts, pen lines, permissions, save folder, launching at startup and ffmpeg. */
 export function General({
   info,
   onInfo,
@@ -65,8 +71,53 @@ export function General({
             }}
           />
         </div>
+        <div className="group-row">
+          <div className="row-label">
+            <img src={annotationsIcon} className="icon" width={16} height={16} alt="" draggable={false} />
+            <span>Annotations on recordings</span>
+          </div>
+          <SegmentedControl
+            label="Annotations on recordings"
+            options={[
+              { value: "fade", label: "Disappear with delay" },
+              { value: "stay", label: "Stay indefinitely" },
+            ]}
+            value={info.annotationsStay ? "stay" : "fade"}
+            onChange={(v) => run(api.setAnnotationsStay(v === "stay"))}
+          />
+        </div>
+        {!info.annotationsStay && (
+          <div className="group-row">
+            <div className="row-label">
+              <img src={delayIcon} className="icon" width={16} height={16} alt="" draggable={false} />
+              <span>Annotations disappear after</span>
+            </div>
+            <div className="row-controls tight">
+              <button
+                type="button"
+                className="button stepper-button"
+                aria-label="Shorter"
+                disabled={info.annotationDelaySecs <= 1}
+                onClick={() => run(api.setAnnotationDelay(info.annotationDelaySecs - 1))}
+              >
+                −
+              </button>
+              <span className="row-value stepper-value">
+                {info.annotationDelaySecs} {info.annotationDelaySecs === 1 ? "second" : "seconds"}
+              </span>
+              <button
+                type="button"
+                className="button stepper-button"
+                aria-label="Longer"
+                disabled={info.annotationDelaySecs >= MAX_DELAY_SECS}
+                onClick={() => run(api.setAnnotationDelay(info.annotationDelaySecs + 1))}
+              >
+                +
+              </button>
+            </div>
+          </div>
+        )}
         <PermissionRow kind="screen" info={info} onInfo={onInfo} />
-        {info.platform === "macos" && <PermissionRow kind="accessibility" info={info} onInfo={onInfo} />}
         <div className="group-row">
           <div className="row-label">
             <span className="icon-rotate">

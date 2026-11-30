@@ -25,6 +25,8 @@ any other agent. The agent reads the video with ffmpeg or any tool it likes.
   Windows and Linux): click it or press the keys to draw on the region, and
   the lines are in the video. It turns red while on; again turns it off.
   Rec only claims those keys while recording.
+- Each line fades a few seconds after you draw it (3 by default, 1–60 in
+  Settings), or, if Settings say so, stays until you stop.
 - Stop saves `rec-YYYY-MM-DD-HH-MM-SS.mp4` (H.264, 30 fps, full Retina
   sharpness, no time limit) to Downloads or the folder chosen in Settings,
   and puts the **absolute path as plain text** on the clipboard.
@@ -38,7 +40,8 @@ any other agent. The agent reads the video with ffmpeg or any tool it likes.
   minimizes), so the shortcut keeps working.
 - Three sections:
   - **Overview:** a how-to guide.
-  - **Settings:** permissions, shortcut, save folder, open at login, update
+  - **Settings:** permissions, shortcut, annotations (disappear with delay
+    or stay until Stop, and the delay), save folder, open at login, update
     check.
   - **History:** thumbnail, date, length; Copy path / Open / Show in folder /
     Delete; shown as "missing" when the file was moved; nothing is ever

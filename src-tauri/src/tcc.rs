@@ -3,8 +3,8 @@
 //!
 //! "Grant access" does one thing: if Rec isn't in the list, macOS's own
 //! prompt, which adds it; if it is, System Settings at the list. macOS has no
-//! public call to tell those apart (`CGPreflightScreenCaptureAccess` and
-//! `AXIsProcessTrusted` only say yes or no), so this asks TCC.framework's
+//! public call to tell those apart (`CGPreflightScreenCaptureAccess` only
+//! says yes or no), so this asks TCC.framework's
 //! `TCCAccessPreflight`, a private call that's been stable for years.
 
 use std::ffi::{c_char, c_void};
@@ -16,7 +16,6 @@ use objc2_foundation::NSString;
 #[derive(Clone, Copy, Debug)]
 pub enum List {
     ScreenRecording,
-    Accessibility,
 }
 
 impl List {
@@ -24,7 +23,6 @@ impl List {
     fn service(self) -> &'static str {
         match self {
             List::ScreenRecording => "kTCCServiceScreenCapture",
-            List::Accessibility => "kTCCServiceAccessibility",
         }
     }
 }

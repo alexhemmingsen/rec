@@ -140,20 +140,15 @@ fn pill_level() -> isize {
     0
 }
 
-/// Show the selection overlays. With `pass_through` they let the mouse
-/// through (the macOS event tap catches drags) and Rec stays in the
-/// background, so you can keep using your apps. Otherwise they catch the
-/// mouse and Rec comes to the front.
-pub fn show_overlays(
-    app: &AppHandle,
-    displays: &[DisplayInfo],
-    pass_through: bool,
-) -> tauri::Result<()> {
+/// Show the selection overlays. Like macOS's own ⌘⇧5, they take the mouse
+/// (and show Rec's crosshair) and Rec comes to the front until you drag a
+/// region or press Esc.
+pub fn show_overlays(app: &AppHandle, displays: &[DisplayInfo]) -> tauri::Result<()> {
     SHOWN.fetch_add(1, Ordering::SeqCst);
     prepare_overlays(app, displays)?;
     for (label, window) in app.webview_windows() {
         if is_overlay(&label) {
-            let _ = window.set_ignore_cursor_events(pass_through);
+            let _ = window.set_ignore_cursor_events(false);
         }
     }
     let _ = app.emit("overlay-reset", ());
@@ -169,9 +164,6 @@ pub fn show_overlays(
                 w.outer_size().ok()
             );
         }
-    }
-    if pass_through {
-        return Ok(());
     }
     #[cfg(target_os = "macos")]
     let _ = app.run_on_main_thread(crate::macos::activate_self);
@@ -371,7 +363,7 @@ pub fn show_canvas(app: &AppHandle, display: &DisplayInfo, region_global: Rect) 
     );
     PEN_ON.store(false, Ordering::SeqCst);
     pass_clicks_through(&canvas);
-    let _ = app.emit_to(CANVAS, "canvas-reset", ());
+    let _ = app.emit_to(CANVAS, "canvas-reset", annotation_fade(app));
     // Linux shows it only once the pen is used: a see-through window needs a
     // compositor, and without one it would cover the recording.
     if !cfg!(target_os = "linux") {
@@ -383,6 +375,26 @@ pub fn show_canvas(app: &AppHandle, display: &DisplayInfo, region_global: Rect) 
         canvas.outer_position().ok(),
         canvas.outer_size().ok()
     );
+}
+
+/// How the pen's lines go away, sent to the drawing window as each recording
+/// starts.
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AnnotationFade {
+    /// Lines stay until the recording stops.
+    stay: bool,
+    /// Otherwise each line stays this long after you finish it, then fades.
+    hold_ms: u64,
+}
+
+fn annotation_fade(app: &AppHandle) -> AnnotationFade {
+    let state = app.state::<crate::recorder::AppState>();
+    let settings = state.settings.lock().unwrap();
+    AnnotationFade {
+        stay: settings.annotations_stay,
+        hold_ms: u64::from(settings.effective_annotation_delay_secs()) * 1000,
+    }
 }
 
 /// Clear the drawing, then hide it a few frames later, so it never shows old

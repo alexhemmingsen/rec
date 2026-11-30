@@ -4,27 +4,31 @@ import { api } from "../lib/api";
 
 const COLOR = "#ff3b30";
 const WIDTH = 4;
-/** How long a finished line stays sharp, then how long it takes to fade. */
-const HOLD_MS = 3000;
+/** How long a finished line takes to fade once its delay is over. */
 const FADE_MS = 600;
 
 type Point = { x: number; y: number };
 type Stroke = { points: Point[]; endedAt: number | null };
+/** Sent with each recording (Settings → Annotations): lines stay until Stop,
+ * or each stays `holdMs` after you finish it, then fades. */
+type Fade = { stay: boolean; holdMs: number };
 
 /**
  * The pen: a see-through window exactly over the recorded region. While the
  * pen is on (the pen button in the Stop pill), drag to draw; each line stays
- * for a few seconds after you finish it, then fades out. This window is in
- * the video, so the drawing is too.
+ * for a few seconds after you finish it, then fades out, or stays until the
+ * recording stops if Settings say so. This window is in the video, so the
+ * drawing is too.
  */
 export function Canvas() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const strokes = useRef<Stroke[]>([]);
   const current = useRef<Stroke | null>(null);
   const frame = useRef<number | null>(null);
+  const fade = useRef<Fade>({ stay: false, holdMs: 3000 });
   const [pen, setPen] = useState(false);
 
-  /** Draw every line; true while any are still showing. */
+  /** Draw every line; true while any are still to fade. */
   const draw = useCallback((): boolean => {
     const canvas = canvasRef.current;
     const ctx = canvas?.getContext("2d");
@@ -40,7 +44,10 @@ export function Canvas() {
     ctx.clearRect(0, 0, window.innerWidth, window.innerHeight);
 
     const now = performance.now();
-    strokes.current = strokes.current.filter((s) => s.endedAt === null || now - s.endedAt < HOLD_MS + FADE_MS);
+    const { stay, holdMs } = fade.current;
+    if (!stay) {
+      strokes.current = strokes.current.filter((s) => s.endedAt === null || now - s.endedAt < holdMs + FADE_MS);
+    }
     ctx.strokeStyle = COLOR;
     ctx.fillStyle = COLOR;
     ctx.lineWidth = WIDTH;
@@ -48,7 +55,7 @@ export function Canvas() {
     ctx.lineJoin = "round";
     for (const s of strokes.current) {
       const age = s.endedAt === null ? 0 : now - s.endedAt;
-      ctx.globalAlpha = age <= HOLD_MS ? 1 : Math.max(0, 1 - (age - HOLD_MS) / FADE_MS);
+      ctx.globalAlpha = stay || age <= holdMs ? 1 : Math.max(0, 1 - (age - holdMs) / FADE_MS);
       const pts = s.points;
       if (pts.length === 1) {
         ctx.beginPath();
@@ -69,7 +76,7 @@ export function Canvas() {
       ctx.stroke();
     }
     ctx.globalAlpha = 1;
-    return strokes.current.length > 0;
+    return !stay && strokes.current.length > 0;
   }, []);
 
   /** Draw now, and keep animating while lines are fading. */
@@ -103,7 +110,10 @@ export function Canvas() {
           schedule();
         }
       }),
-      win.listen("canvas-reset", clear),
+      win.listen<Fade>("canvas-reset", (e) => {
+        fade.current = e.payload;
+        clear();
+      }),
       win.listen("canvas-clear", clear),
     ];
     return () => {

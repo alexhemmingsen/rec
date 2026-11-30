@@ -132,32 +132,10 @@ fn set_escape(app: &AppHandle, on: bool) {
     }
 }
 
-/// Choosing a region is over (recording, or cancelled): Esc and the mouse
-/// go back to normal.
+/// Choosing a region is over (recording, or cancelled): Esc goes back to
+/// normal.
 fn end_selection_input(app: &AppHandle) {
     set_escape(app, false);
-    #[cfg(target_os = "macos")]
-    crate::mouse_tap::deactivate();
-}
-
-/// macOS with Accessibility: clicks, scrolling and typing keep going to your
-/// apps while you choose; only a drag starts the selection. False means the
-/// overlay has to catch the mouse instead.
-fn pass_clicks_through(app: &AppHandle) -> bool {
-    #[cfg(target_os = "macos")]
-    {
-        let (tx, rx) = std::sync::mpsc::channel();
-        let _ = app.run_on_main_thread(move || {
-            let _ = tx.send(crate::mouse_tap::activate());
-        });
-        rx.recv_timeout(std::time::Duration::from_millis(500))
-            .unwrap_or(false)
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = app;
-        false
-    }
 }
 
 /// The stop shortcut, when it differs from the start shortcut (which is
@@ -318,9 +296,8 @@ pub fn on_shortcut(app: &AppHandle) {
     // are: you arrange the desktop, Rec records it.
     state.restore.lock().unwrap().previous_app = frontmost_app(app);
 
-    let pass_through = pass_clicks_through(app);
-    log::info!("selecting; clicks pass through: {pass_through}");
-    if let Err(e) = windowing::show_overlays(app, &displays, pass_through) {
+    log::info!("selecting");
+    if let Err(e) = windowing::show_overlays(app, &displays) {
         log::error!("cannot show the selection overlay: {e}");
         drop(phase);
         end_selection_input(app);

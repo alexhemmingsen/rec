@@ -89,8 +89,7 @@ function Welcome({ onNext }: { onNext: () => void }) {
 }
 
 function PermissionStep({ info, onInfo, onNext }: { info: AppInfo; onInfo: (i: AppInfo) => void; onNext: () => void }) {
-  const ready =
-    !info.recordingSupported || (info.permission !== "notGranted" && info.accessibility !== "notGranted");
+  const ready = !info.recordingSupported || info.permission !== "notGranted";
   // Once Screen Recording is on: a throwaway capture, so macOS asks its
   // "bypass the private window picker" question here, not over your first
   // recording.
@@ -105,13 +104,12 @@ function PermissionStep({ info, onInfo, onNext }: { info: AppInfo; onInfo: (i: A
       <h1>Allow access</h1>
       <p className="lead">
         {info.platform === "macos"
-          ? "Screen recording lets Rec record the box you drag. Accessibility lets you keep using your Mac after the shortcut, until you start dragging."
+          ? "Screen recording lets Rec record the box you drag."
           : "Your system doesn't need extra permission for Rec."}
       </p>
       <div className="ob-panel">
         <div className="group">
           <PermissionRow kind="screen" info={info} onInfo={onInfo} />
-          {info.platform === "macos" && <PermissionRow kind="accessibility" info={info} onInfo={onInfo} />}
         </div>
       </div>
       <div className="ob-actions">

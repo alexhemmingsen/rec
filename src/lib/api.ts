@@ -19,9 +19,11 @@ export interface AppInfo {
   checkForUpdates: boolean;
   onboardingComplete: boolean;
   openAtLogin: boolean;
+  /** Pen lines stay until the recording stops, instead of fading. */
+  annotationsStay: boolean;
+  /** Seconds a pen line stays before it fades (1–60). */
+  annotationDelaySecs: number;
   permission: Permission;
-  /** macOS Accessibility: keep using your apps after the shortcut; only a drag selects. */
-  accessibility: Permission;
   recordingSupported: boolean;
   phase: Phase;
 }
@@ -63,15 +65,14 @@ export const api = {
   resetSaveDir: () => invoke<AppInfo>("reset_save_dir"),
   setOpenAtLogin: (enabled: boolean) => invoke<AppInfo>("set_open_at_login", { enabled }),
   setCheckForUpdates: (enabled: boolean) => invoke<AppInfo>("set_check_for_updates", { enabled }),
+  setAnnotationsStay: (stay: boolean) => invoke<AppInfo>("set_annotations_stay", { stay }),
+  setAnnotationDelay: (secs: number) => invoke<AppInfo>("set_annotation_delay", { secs }),
   completeOnboarding: () => invoke<AppInfo>("complete_onboarding"),
   permissionStatus: () => invoke<Permission>("permission_status"),
   requestScreenPermission: () => invoke<Permission>("request_screen_permission"),
   /** Onboarding: a throwaway capture, so macOS asks its screen-capture question now. */
   warmUpCapture: () => invoke<void>("warm_up_capture"),
   openPermissionSettings: () => invoke<void>("open_permission_settings"),
-  accessibilityStatus: () => invoke<Permission>("accessibility_status"),
-  requestAccessibility: () => invoke<Permission>("request_accessibility"),
-  openAccessibilitySettings: () => invoke<void>("open_accessibility_settings"),
   setPen: (on: boolean) => invoke<void>("set_pen", { on }),
   relaunch: () => invoke<void>("relaunch"),
   checkFfmpeg: () => invoke<FfmpegStatus>("check_ffmpeg"),

@@ -40,10 +40,11 @@ pub struct AppInfo {
     pub check_for_updates: bool,
     pub onboarding_complete: bool,
     pub open_at_login: bool,
+    /// Pen lines stay until the recording stops, instead of fading.
+    pub annotations_stay: bool,
+    /// Seconds a pen line stays before it fades.
+    pub annotation_delay_secs: u32,
     pub permission: &'static str,
-    /// macOS Accessibility: lets you keep using your apps after the
-    /// shortcut, with only a drag starting the selection.
-    pub accessibility: &'static str,
     pub recording_supported: bool,
     pub phase: &'static str,
 }
@@ -54,17 +55,6 @@ fn permission_name() -> &'static str {
         rec_capture::Permission::NotGranted => "notGranted",
         rec_capture::Permission::NotRequired => "notRequired",
     }
-}
-
-fn accessibility_name() -> &'static str {
-    #[cfg(target_os = "macos")]
-    return if crate::mouse_tap::accessibility_granted() {
-        "granted"
-    } else {
-        "notGranted"
-    };
-    #[cfg(not(target_os = "macos"))]
-    "notRequired"
 }
 
 fn info(app: &AppHandle) -> AppInfo {
@@ -79,12 +69,13 @@ fn info(app: &AppHandle) -> AppInfo {
         save_dir_is_default: settings.save_dir.is_none(),
         stop_shortcut: settings.effective_stop_shortcut().to_string(),
         pen_shortcut: recorder::pen_shortcut(&settings),
+        annotations_stay: settings.annotations_stay,
+        annotation_delay_secs: settings.effective_annotation_delay_secs(),
         shortcut: settings.shortcut,
         check_for_updates: settings.check_for_updates,
         onboarding_complete: settings.onboarding_complete,
         open_at_login: app.autolaunch().is_enabled().unwrap_or(false),
         permission: permission_name(),
-        accessibility: accessibility_name(),
         recording_supported: cfg!(any(target_os = "macos", windows, target_os = "linux")),
         phase: state.phase.lock().unwrap().name(),
     }
@@ -202,6 +193,21 @@ pub fn set_check_for_updates(app: AppHandle, enabled: bool) -> Result<AppInfo, S
     update_settings(&app, |s| s.check_for_updates = enabled)
 }
 
+/// Pen lines stay until Stop (`true`) or fade after the delay. Applies from
+/// the next recording.
+#[tauri::command]
+pub fn set_annotations_stay(app: AppHandle, stay: bool) -> Result<AppInfo, String> {
+    update_settings(&app, |s| s.annotations_stay = stay)
+}
+
+/// Seconds a pen line stays before it fades, kept between 1 and 60.
+#[tauri::command]
+pub fn set_annotation_delay(app: AppHandle, secs: u32) -> Result<AppInfo, String> {
+    update_settings(&app, |s| {
+        s.annotation_delay_secs = crate::settings::clamp_annotation_delay(secs)
+    })
+}
+
 #[tauri::command]
 pub fn complete_onboarding(app: AppHandle) -> Result<AppInfo, String> {
     update_settings(&app, |s| s.onboarding_complete = true)
@@ -218,7 +224,7 @@ pub fn permission_status() -> &'static str {
 #[tauri::command]
 pub fn request_screen_permission(app: AppHandle) -> &'static str {
     if rec_capture::permission_status() == rec_capture::Permission::NotGranted {
-        if prompt_adds_rec(&app, ListKind::ScreenRecording) {
+        if prompt_adds_rec(&app) {
             rec_capture::request_permission();
         } else {
             open_permission_settings(app);
@@ -227,40 +233,28 @@ pub fn request_screen_permission(app: AppHandle) -> &'static str {
     permission_name()
 }
 
-#[derive(Clone, Copy, Debug)]
-enum ListKind {
-    ScreenRecording,
-    Accessibility,
-}
-
 /// Whether "Grant access" should show macOS's prompt (Rec isn't in the
-/// list) rather than open System Settings (it is). When macOS won't say,
-/// both: the prompt adds Rec if it's missing and does nothing otherwise.
-fn prompt_adds_rec(app: &AppHandle, kind: ListKind) -> bool {
+/// Screen Recording list) rather than open System Settings (it is). When
+/// macOS won't say, both: the prompt adds Rec if it's missing and does
+/// nothing otherwise.
+fn prompt_adds_rec(app: &AppHandle) -> bool {
     #[cfg(target_os = "macos")]
     {
         use crate::tcc::{List, Listing, listing};
-        let list = match kind {
-            ListKind::ScreenRecording => List::ScreenRecording,
-            ListKind::Accessibility => List::Accessibility,
-        };
-        let listed = listing(list);
-        log::info!("grant access for {kind:?}: Rec in the list: {listed:?}");
+        let listed = listing(List::ScreenRecording);
+        log::info!("grant access for Screen Recording: Rec in the list: {listed:?}");
         match listed {
             Some(Listing::Missing) => true,
             Some(Listing::On | Listing::Off) => false,
             None => {
-                match kind {
-                    ListKind::ScreenRecording => open_permission_settings(app.clone()),
-                    ListKind::Accessibility => open_accessibility_settings(app.clone()),
-                }
+                open_permission_settings(app.clone());
                 true
             }
         }
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = (app, kind);
+        let _ = app;
         false
     }
 }
@@ -269,36 +263,6 @@ fn prompt_adds_rec(app: &AppHandle, kind: ListKind) -> bool {
 pub fn open_permission_settings(app: AppHandle) {
     if cfg!(target_os = "macos") {
         let url = "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture";
-        if let Err(e) = app.opener().open_url(url, None::<&str>) {
-            log::error!("cannot open System Settings: {e}");
-        }
-    }
-}
-
-#[tauri::command]
-pub fn accessibility_status() -> &'static str {
-    accessibility_name()
-}
-
-/// "Grant access" for Accessibility: the same as for Screen Recording (see
-/// `request_screen_permission`).
-#[tauri::command]
-pub fn request_accessibility(app: AppHandle) -> &'static str {
-    if accessibility_name() == "notGranted" {
-        if prompt_adds_rec(&app, ListKind::Accessibility) {
-            #[cfg(target_os = "macos")]
-            crate::mouse_tap::request_accessibility();
-        } else {
-            open_accessibility_settings(app);
-        }
-    }
-    accessibility_name()
-}
-
-#[tauri::command]
-pub fn open_accessibility_settings(app: AppHandle) {
-    if cfg!(target_os = "macos") {
-        let url = "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility";
         if let Err(e) = app.opener().open_url(url, None::<&str>) {
             log::error!("cannot open System Settings: {e}");
         }

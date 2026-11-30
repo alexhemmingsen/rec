@@ -10,7 +10,6 @@ mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
-mod mouse_tap;
 mod naming;
 mod recorder;
 mod settings;
@@ -133,8 +132,6 @@ pub fn run() {
             {
                 let h = handle.clone();
                 macos::watch_mouse(move |kind, x, y| recorder::on_native_mouse(&h, kind, x, y));
-                let h = handle.clone();
-                mouse_tap::install(move |kind, x, y| recorder::on_native_mouse(&h, kind, x, y));
             }
 
             // Create the overlays and the pill now so the shortcut is instant.
@@ -194,14 +191,13 @@ pub fn run() {
             commands::reset_save_dir,
             commands::set_open_at_login,
             commands::set_check_for_updates,
+            commands::set_annotations_stay,
+            commands::set_annotation_delay,
             commands::complete_onboarding,
             commands::permission_status,
             commands::request_screen_permission,
             commands::warm_up_capture,
             commands::open_permission_settings,
-            commands::accessibility_status,
-            commands::request_accessibility,
-            commands::open_accessibility_settings,
             commands::relaunch,
             commands::check_ffmpeg,
             commands::install_ffmpeg,

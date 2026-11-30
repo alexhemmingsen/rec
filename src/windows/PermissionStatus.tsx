@@ -1,9 +1,8 @@
 import { useEffect, useState } from "react";
 import { api, type AppInfo, type Permission } from "../lib/api";
 import screenRecordingIcon from "../assets/icons/screen-recording.svg";
-import accessibilityIcon from "../assets/icons/accessibility.svg";
 
-export type PermissionKind = "screen" | "accessibility";
+export type PermissionKind = "screen";
 
 const KINDS = {
   screen: {
@@ -15,15 +14,6 @@ const KINDS = {
     openSettings: api.openPermissionSettings,
     // macOS often only reports a new Screen Recording grant after a restart.
     restartAfterAsking: true,
-  },
-  accessibility: {
-    label: "Accessibility permissions",
-    icon: accessibilityIcon,
-    current: (info: AppInfo) => info.accessibility,
-    status: api.accessibilityStatus,
-    request: api.requestAccessibility,
-    openSettings: api.openAccessibilitySettings,
-    restartAfterAsking: false,
   },
 };
 

@@ -15,6 +15,12 @@ pub const DEFAULT_STOP_SHORTCUT: &str = if cfg!(target_os = "macos") {
     "Control+Enter"
 };
 
+/// How long a pen line stays before it fades, unless changed.
+pub const DEFAULT_ANNOTATION_DELAY_SECS: u32 = 3;
+
+/// The longest delay the setting allows.
+pub const MAX_ANNOTATION_DELAY_SECS: u32 = 60;
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
@@ -28,6 +34,10 @@ pub struct Settings {
     pub check_for_updates: bool,
     /// The first-run onboarding has been finished.
     pub onboarding_complete: bool,
+    /// Pen lines stay until the recording stops, instead of fading.
+    pub annotations_stay: bool,
+    /// Seconds a pen line stays before it fades (when they don't stay).
+    pub annotation_delay_secs: u32,
 }
 
 impl Default for Settings {
@@ -38,6 +48,8 @@ impl Default for Settings {
             save_dir: None,
             check_for_updates: true,
             onboarding_complete: false,
+            annotations_stay: false,
+            annotation_delay_secs: DEFAULT_ANNOTATION_DELAY_SECS,
         }
     }
 }
@@ -70,12 +82,23 @@ impl Settings {
             .unwrap_or(DEFAULT_STOP_SHORTCUT)
     }
 
+    /// Seconds a pen line stays before it fades: the setting, kept between 1
+    /// and `MAX_ANNOTATION_DELAY_SECS` (a hand-edited file may hold anything).
+    pub fn effective_annotation_delay_secs(&self) -> u32 {
+        clamp_annotation_delay(self.annotation_delay_secs)
+    }
+
     /// The folder recordings go to.
     pub fn resolved_save_dir(&self, downloads: &Path) -> PathBuf {
         self.save_dir
             .clone()
             .unwrap_or_else(|| downloads.to_path_buf())
     }
+}
+
+/// A pen-line delay within what the setting allows.
+pub fn clamp_annotation_delay(secs: u32) -> u32 {
+    secs.clamp(1, MAX_ANNOTATION_DELAY_SECS)
 }
 
 /// Write via a temporary file and rename, so a crash never leaves half a file.
@@ -96,6 +119,8 @@ mod tests {
         assert_eq!(s.save_dir, None);
         assert!(s.check_for_updates);
         assert!(!s.onboarding_complete);
+        assert!(!s.annotations_stay);
+        assert_eq!(s.annotation_delay_secs, 3);
     }
 
     #[test]
@@ -108,6 +133,8 @@ mod tests {
             save_dir: Some(PathBuf::from("/tmp/videos")),
             check_for_updates: false,
             onboarding_complete: true,
+            annotations_stay: true,
+            annotation_delay_secs: 10,
         };
         s.save(&path).unwrap();
         assert_eq!(Settings::load(&path), s);
@@ -131,6 +158,20 @@ mod tests {
         let s = Settings::load(&path);
         assert_eq!(s.shortcut, "Alt+Shift+R");
         assert!(s.check_for_updates);
+        assert!(!s.annotations_stay);
+        assert_eq!(s.annotation_delay_secs, DEFAULT_ANNOTATION_DELAY_SECS);
+    }
+
+    #[test]
+    fn annotation_delay_stays_between_one_second_and_the_maximum() {
+        assert_eq!(clamp_annotation_delay(0), 1);
+        assert_eq!(clamp_annotation_delay(5), 5);
+        assert_eq!(clamp_annotation_delay(1000), MAX_ANNOTATION_DELAY_SECS);
+        let hand_edited = Settings {
+            annotation_delay_secs: 0,
+            ..Settings::default()
+        };
+        assert_eq!(hand_edited.effective_annotation_delay_secs(), 1);
     }
 
     #[test]

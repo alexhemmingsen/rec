@@ -13,6 +13,7 @@
   --d-keys: #e5e5ea;
   --d-key: #f2f2f7;
   --d-track: #e5e5ea;
+  --d-segment: #ffffff;
   --d-button: linear-gradient(180deg, rgba(0, 0, 0, 0) 0%, rgba(0, 0, 0, 0.04) 100%), #ffffff;
   --d-button-shadow: 0 1px 2px rgba(0, 0, 0, 0.12), 0 0 0 0.5px rgba(0, 0, 0, 0.08);
   --d-icon-filter: none;
@@ -59,6 +60,7 @@
     --d-keys: #3a3a3d;
     --d-key: #28282b;
     --d-track: #48484c;
+    --d-segment: #5a5a5e;
     --d-button: linear-gradient(180deg, rgba(255, 255, 255, 0.06) 0%, rgba(255, 255, 255, 0) 100%), #3a3a3d;
     --d-button-shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 0 0 0.5px rgba(255, 255, 255, 0.1);
     --d-icon-filter: invert(1);
@@ -416,6 +418,52 @@ p {
 .toggle:focus-visible {
   outline: 3px solid var(--focus);
   outline-offset: 1px;
+}
+
+/* ---------- Segmented control ---------- */
+
+/* Options side by side on a grey track; the chosen one is raised. */
+.segmented {
+  display: inline-flex;
+  flex: none;
+  padding: 0.5px;
+  border-radius: 8px;
+  background: var(--d-hairline);
+  box-shadow: inset 0 0 0 0.5px rgba(0, 0, 0, 0.04);
+}
+.segment {
+  min-width: 140px;
+  padding: 6px 12px;
+  border: none;
+  border-radius: 7.5px;
+  background: transparent;
+  color: var(--d-muted);
+  font-size: 15px;
+  line-height: normal;
+  white-space: nowrap;
+  cursor: default;
+}
+.segment[aria-checked="true"] {
+  background: var(--d-segment);
+  box-shadow: 0 0 0 0.5px rgba(0, 0, 0, 0.08);
+  color: var(--d-text);
+}
+.segment:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 1px;
+}
+
+/* ---------- Stepper ---------- */
+
+/* − value + for a number of seconds. */
+.stepper-button {
+  width: 26px;
+  padding: 4px 0;
+}
+.stepper-value {
+  min-width: 80px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
 }
 
 /* ---------- Shell ---------- */
@@ -858,10 +906,17 @@ p {
 
 /* ---------- Overlay ---------- */
 
+/* The selection cursor: a ringed crosshair with a white outline so it shows
+   on dark windows too. 20×20 points, hotspot (10 10) at its centre. The SVG
+   is 40×40 pixels and marked 2x: WebKit turns a cursor image into pixels at
+   its own size, so a 1x SVG is blurry on Retina screens. */
 .overlay {
   position: fixed;
   inset: 0;
   cursor: crosshair;
+  cursor:
+    image-set(url("./assets/icons/crosshair.svg") 2x) 10 10,
+    crosshair;
   outline: none;
   touch-action: none;
 }
