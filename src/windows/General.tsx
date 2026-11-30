@@ -72,7 +72,7 @@ export function General({
           />
         </div>
         <div className="group-row">
-          <div className="row-label">
+          <div className="row-label wrap">
             <img src={annotationsIcon} className="icon" width={16} height={16} alt="" draggable={false} />
             <span>Annotations on recordings</span>
           </div>
@@ -80,7 +80,7 @@ export function General({
             label="Annotations on recordings"
             options={[
               { value: "fade", label: "Disappear with delay" },
-              { value: "stay", label: "Stay indefinitely" },
+              { value: "stay", label: "Stay until recording ends" },
             ]}
             value={info.annotationsStay ? "stay" : "fade"}
             onChange={(v) => run(api.setAnnotationsStay(v === "stay"))}

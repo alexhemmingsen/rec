@@ -629,6 +629,11 @@ p {
   font-size: 14px;
   white-space: nowrap;
 }
+/* A label that may take two lines when the window is narrow, next to a
+   wide control (Annotations on recordings). */
+.row-label.wrap {
+  white-space: normal;
+}
 .row-controls {
   display: flex;
   align-items: center;
