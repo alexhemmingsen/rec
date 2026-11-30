@@ -9,7 +9,6 @@ mod layout;
 mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
-#[cfg(target_os = "macos")]
 mod naming;
 mod recorder;
 mod settings;
