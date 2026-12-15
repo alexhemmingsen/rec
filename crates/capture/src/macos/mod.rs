@@ -4,14 +4,17 @@ pub mod writer;
 
 use std::ptr::NonNull;
 use std::sync::mpsc;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use block2::RcBlock;
 use dispatch2::{DispatchQueue, DispatchRetained};
 use objc2::rc::Retained;
-use objc2::runtime::{AnyObject, ProtocolObject};
+use objc2::runtime::{AnyObject, Bool, ProtocolObject};
 use objc2::{AnyThread, DefinedClass, define_class, msg_send};
+use objc2_av_foundation::{
+    AVAuthorizationStatus, AVCaptureDevice, AVMediaType, AVMediaTypeAudio, AVMediaTypeVideo,
+};
 use objc2_core_foundation::{CFArray, CGPoint, CGRect, CGSize};
 use objc2_core_graphics::{
     CGDisplayBounds, CGDisplayCopyDisplayMode, CGDisplayMode, CGGetActiveDisplayList,
@@ -33,9 +36,10 @@ use objc2_screen_capture_kit::{
 };
 
 use self::writer::Mp4Writer;
+use crate::audio::{AudioOut, AudioTrack, Clock};
 use crate::{
-    CaptureError, DisplayInfo, Frame, Permission, RecordRequest, RecordingSummary, Rect, Result,
-    bgra_to_rgba_thumbnail, output_dimensions,
+    CaptureError, Device, DisplayInfo, Frame, Permission, RecordRequest, RecordingSummary, Rect,
+    Result, bgra_to_rgba_thumbnail, output_dimensions,
 };
 
 const THUMBNAIL_MAX_WIDTH: usize = 640;
@@ -50,6 +54,76 @@ pub fn permission_status() -> Permission {
 
 pub fn request_permission() -> bool {
     CGRequestScreenCaptureAccess()
+}
+
+fn media_type(device: Device) -> Result<&'static AVMediaType> {
+    let media = unsafe {
+        match device {
+            Device::Microphone => AVMediaTypeAudio,
+            Device::Camera => AVMediaTypeVideo,
+        }
+    };
+    media.ok_or_else(|| {
+        CaptureError::Platform(format!("AVFoundation has no media type for {device}"))
+    })
+}
+
+fn authorization(device: Device) -> Result<AVAuthorizationStatus> {
+    let media = media_type(device)?;
+    Ok(unsafe { AVCaptureDevice::authorizationStatusForMediaType(media) })
+}
+
+pub fn device_permission(device: Device) -> Permission {
+    match authorization(device) {
+        Ok(AVAuthorizationStatus::Authorized) => Permission::Granted,
+        _ => Permission::NotGranted,
+    }
+}
+
+/// Whether Rec may use `device`, asking the first time (macOS's prompt;
+/// this waits for the answer).
+pub fn request_device_access(device: Device) -> Result<()> {
+    let status = authorization(device)?;
+    if status == AVAuthorizationStatus::Authorized {
+        return Ok(());
+    }
+    if status != AVAuthorizationStatus::NotDetermined {
+        return Err(CaptureError::DeviceDenied(device));
+    }
+    let (tx, rx) = mpsc::channel::<bool>();
+    let handler = RcBlock::new(move |granted: Bool| {
+        let _ = tx.send(granted.as_bool());
+    });
+    unsafe {
+        AVCaptureDevice::requestAccessForMediaType_completionHandler(media_type(device)?, &handler)
+    };
+    match rx.recv_timeout(Duration::from_secs(300)) {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(CaptureError::DeviceDenied(device)),
+        Err(_) => Err(CaptureError::Timeout(
+            "an answer about the microphone or camera",
+        )),
+    }
+}
+
+/// Now on the host time clock, which ScreenCaptureKit stamps frames with.
+fn host_now() -> CMTime {
+    unsafe { CMClock::host_time_clock().time() }
+}
+
+/// The sound track's samples go into the same writer as the frames.
+struct WriterAudio(Arc<Mutex<Shared>>);
+
+impl AudioOut for WriterAudio {
+    fn write(&mut self, samples: &[f32], position: u64) -> std::result::Result<bool, String> {
+        let mut shared = self.0.lock().map_err(|_| "capture state poisoned")?;
+        match shared.writer.as_mut() {
+            Some(writer) => writer
+                .append_audio(samples, position)
+                .map_err(|e| e.to_string()),
+            None => Ok(true),
+        }
+    }
 }
 
 pub fn displays() -> Vec<DisplayInfo> {
@@ -105,6 +179,9 @@ struct Shared {
 
 struct OutputIvars {
     shared: Arc<Mutex<Shared>>,
+    /// The first frame's time (host clock seconds): where the sound track
+    /// starts.
+    origin: Arc<OnceLock<f64>>,
 }
 
 define_class!(
@@ -134,8 +211,8 @@ define_class!(
 );
 
 impl StreamOutput {
-    fn new(shared: Arc<Mutex<Shared>>) -> Retained<Self> {
-        let this = Self::alloc().set_ivars(OutputIvars { shared });
+    fn new(shared: Arc<Mutex<Shared>>, origin: Arc<OnceLock<f64>>) -> Retained<Self> {
+        let this = Self::alloc().set_ivars(OutputIvars { shared, origin });
         unsafe { msg_send![super(this), init] }
     }
 
@@ -158,7 +235,14 @@ impl StreamOutput {
             let Some(writer) = shared.writer.as_mut() else {
                 return;
             };
-            if let Err(e) = writer.append(&image, pts) {
+            let result = writer.append(&image, pts);
+            let origin = &self.ivars().origin;
+            if origin.get().is_none()
+                && let Some(first) = writer.first_pts()
+            {
+                let _ = origin.set(first.seconds());
+            }
+            if let Err(e) = result {
                 log::error!("capture: {e}");
                 shared.error.get_or_insert_with(|| e.to_string());
             }
@@ -268,6 +352,9 @@ pub struct Recording {
     _output: Retained<StreamOutput>,
     _queue: DispatchRetained<DispatchQueue>,
     shared: Arc<Mutex<Shared>>,
+    /// The sound track, when the request asked for one.
+    audio: Option<AudioTrack>,
+    origin: Arc<OnceLock<f64>>,
     width: u32,
     height: u32,
 }
@@ -351,13 +438,20 @@ impl Recording {
             config.setQueueDepth(6);
             config.setCapturesAudio(false);
 
-            let writer = Mp4Writer::new(&request.output, width, height, request.fps, true)?;
+            let mut writer = Mp4Writer::new(&request.output, width, height, request.fps, true)?;
+            if request.audio
+                && let Err(e) = writer.add_audio_track()
+            {
+                log::warn!("recording without a sound track: {e}");
+            }
+            let with_audio = writer.has_audio_track();
             let shared = Arc::new(Mutex::new(Shared {
                 writer: Some(writer),
                 thumbnail: None,
                 error: None,
             }));
-            let output = StreamOutput::new(shared.clone());
+            let origin = Arc::new(OnceLock::new());
+            let output = StreamOutput::new(shared.clone(), origin.clone());
             let queue = DispatchQueue::new("com.alexhem.rec.capture", None);
 
             let stream = SCStream::initWithFilter_configuration_delegate(
@@ -389,14 +483,59 @@ impl Recording {
                 });
             }
 
+            let audio = with_audio.then(|| {
+                let clock_origin = origin.clone();
+                let clock: Clock =
+                    Arc::new(move || clock_origin.get().map(|o| host_now().seconds() - o));
+                AudioTrack::start(clock, Box::new(WriterAudio(shared.clone())))
+            });
+
             Ok(Recording {
                 stream,
                 _output: output,
                 _queue: queue,
                 shared,
+                audio,
+                origin,
                 width,
                 height,
             })
+        }
+    }
+
+    /// Turn the microphone on or off. Off means silence in the sound track.
+    pub fn set_microphone(&mut self, on: bool) -> Result<()> {
+        let audio = self.audio.as_mut().ok_or(CaptureError::NoSoundTrack)?;
+        if on == audio.mic_on() {
+            return Ok(());
+        }
+        if on {
+            let mic = crate::mic::start(audio.mic_input())?;
+            audio.set_mic(Some(Box::new(mic)));
+        } else {
+            audio.set_mic(None);
+            log::info!("microphone off");
+        }
+        Ok(())
+    }
+
+    pub fn microphone_on(&self) -> bool {
+        self.audio.as_ref().is_some_and(|a| a.mic_on())
+    }
+
+    /// Finish the sound track at `end` (host clock), or throw it away.
+    fn finish_audio(&mut self, end: Option<CMTime>) {
+        let Some(audio) = self.audio.take() else {
+            return;
+        };
+        let end_secs = end.and_then(|end| self.origin.get().map(|o| unsafe { end.seconds() } - o));
+        if let Err(e) = audio.finish(end_secs) {
+            log::error!("sound track: {e}");
+            if end.is_some()
+                && let Ok(mut shared) = self.shared.lock()
+            {
+                shared.error.get_or_insert(e);
+            }
         }
     }
 
@@ -408,11 +547,12 @@ impl Recording {
         }
     }
 
-    pub fn stop(self) -> Result<RecordingSummary> {
+    pub fn stop(mut self) -> Result<RecordingSummary> {
         // The video lasts until the moment Stop was pressed, even if the
         // screen did not change at the end.
-        let end = unsafe { CMClock::host_time_clock().time() };
+        let end = host_now();
         self.stop_stream();
+        self.finish_audio(Some(end));
         let (writer, thumbnail, error) = {
             let mut shared = self
                 .shared
@@ -440,8 +580,9 @@ impl Recording {
         })
     }
 
-    pub fn cancel(self) {
+    pub fn cancel(mut self) {
         self.stop_stream();
+        self.finish_audio(None);
         if let Some(w) = self.shared.lock().ok().and_then(|mut s| s.writer.take()) {
             w.cancel();
         }

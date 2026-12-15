@@ -16,7 +16,8 @@ any other agent. The agent reads the video with ffmpeg or any tool it likes.
   on Windows and Linux). A crosshair overlay covers the screen.
 - Drag a region on one screen. Esc, or a click without dragging, cancels.
 - Recording starts the moment you let go. No countdown.
-- Recordings are silent, with the mouse pointer visible.
+- The mouse pointer is visible. The only sound is your voice, while the
+  microphone is on (below); otherwise the video's sound track is silent.
 - A floating **■ Stop 0:12** pill sits just outside a corner of the region,
   so it isn't in the video. If the region fills the screen, the pill sits
   inside it and is still left out of the video. The pill is the only way to
@@ -27,8 +28,18 @@ any other agent. The agent reads the video with ffmpeg or any tool it likes.
   Rec only claims those keys while recording.
 - Each line fades a few seconds after you draw it (3 by default, 1–60 in
   Settings), or, if Settings say so, stays until you stop.
+- To the right of the pill, a microphone button and a camera button, each
+  crossed out while off. Click to turn either on or off at any point:
+  - Microphone: your voice in the video, for a voiceover.
+  - Camera: you, in a circle in the bottom-right corner of the region, in
+    the video.
+  Both stay as you left them for the next recording, so a voiceover starts
+  with it. The system asks for permission the first time; if the
+  microphone or camera can't be used, its button turns off and its tooltip
+  says why.
 - Stop saves `rec-YYYY-MM-DD-HH-MM-SS.mp4` (H.264, 30 fps, full Retina
-  sharpness, no time limit) to Downloads or the folder chosen in Settings,
+  sharpness, no time limit; sound as mono 48 kHz AAC, or Opus on Linux
+  without an AAC encoder) to Downloads or the folder chosen in Settings,
   and puts the **absolute path as plain text** on the clipboard.
 - The pill then shows "✓ Path copied" briefly and disappears.
 - Pressing the shortcut while selecting or recording does nothing.
@@ -40,9 +51,9 @@ any other agent. The agent reads the video with ffmpeg or any tool it likes.
   minimizes), so the shortcut keeps working.
 - Three sections:
   - **Overview:** a how-to guide.
-  - **Settings:** permissions, shortcut, annotations (disappear with delay
-    or stay until Stop, and the delay), save folder, open at login, update
-    check.
+  - **Settings:** permissions (Screen Recording, Microphone, Camera),
+    shortcut, annotations (disappear with delay or stay until Stop, and the
+    delay), save folder, open at login, update check.
   - **History:** thumbnail, date, length; Copy path / Open / Show in folder /
     Delete; shown as "missing" when the file was moved; nothing is ever
     deleted automatically.
@@ -55,7 +66,7 @@ any other agent. The agent reads the video with ffmpeg or any tool it likes.
 - Everything stays on your computer: no account, no cloud, no analytics, no
   crash reports. The only network call is an update check against GitHub
   Releases, and it can be turned off.
-- Not in v1: editing or trimming, audio, GIF, webcam, uploads.
+- Not in v1: editing or trimming, the computer's own sound, GIF, uploads.
 
 ## Tech and release
 

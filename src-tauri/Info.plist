@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Merged into Rec.app's Info.plist (and embedded in dev builds). macOS
+     shows these when it asks for the microphone and the camera, and refuses
+     both without them. -->
+<plist version="1.0">
+<dict>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Rec records your voice when you turn on the microphone during a recording.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>Rec shows your camera in the corner of a recording when you turn it on.</string>
+</dict>
+</plist>

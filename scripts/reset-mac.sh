@@ -3,7 +3,8 @@
 #
 # Quits Rec (Rec.app and `pnpm tauri dev`), then removes its settings, history,
 # thumbnails, web storage (the saved onboarding step), caches, login item and
-# Screen Recording and Accessibility permissions. Recordings themselves are left where they are.
+# Screen Recording, Microphone, Camera and Accessibility permissions.
+# Recordings themselves are left where they are.
 set -euo pipefail
 
 ID=com.alexhem.rec
@@ -27,9 +28,10 @@ for plist in "$HOME/Library/LaunchAgents/Rec.plist" "$HOME/Library/LaunchAgents/
   fi
 done
 
-# Screen Recording and Accessibility permissions for Rec.app. (Under
-# `pnpm tauri dev` they belong to your terminal, which this leaves alone.)
-tccutil reset ScreenCapture "$ID" >/dev/null 2>&1 || true
-tccutil reset Accessibility "$ID" >/dev/null 2>&1 || true
+# Rec.app's permissions. (Under `pnpm tauri dev` they belong to your
+# terminal, which this leaves alone.)
+for service in ScreenCapture Microphone Camera Accessibility; do
+  tccutil reset "$service" "$ID" >/dev/null 2>&1 || true
+done
 
 echo "==> Rec is reset. Start it with scripts/dev-mac.sh (or pnpm tauri dev) to see onboarding."

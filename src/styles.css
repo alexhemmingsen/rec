@@ -1003,9 +1003,33 @@ p {
   touch-action: none;
 }
 .canvas-root canvas {
+  /* Positioned, so the pen's lines go over the camera. */
+  position: relative;
   display: block;
   width: 100%;
   height: 100%;
+}
+/* Your camera, in the recording's bottom-right corner: round, mirrored like
+   a mirror, a size that suits the region. It fades in once it has a picture
+   rather than showing an empty circle. */
+.camera-bubble {
+  position: absolute;
+  right: 16px;
+  bottom: 16px;
+  width: clamp(64px, 28vmin, 200px);
+  aspect-ratio: 1 / 1;
+  border: 2px solid rgba(255, 255, 255, 0.9);
+  border-radius: 50%;
+  background: #000;
+  object-fit: cover;
+  transform: scaleX(-1);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.25);
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.2s ease-out;
+}
+.camera-bubble.playing {
+  opacity: 1;
 }
 /* While drawing: a crosshair, and a background faint enough to be invisible
    but solid enough that Windows doesn't let clicks fall through. */
@@ -1033,8 +1057,11 @@ p {
   gap: 8px;
 }
 /* The pen button next to the Stop pill, with its keys (⌘⇧D): white like it,
-   red with a white icon and keys while on (the same red as the Stop square). */
-.pen-button {
+   red with a white icon and keys while on (the same red as the Stop square).
+   The microphone and camera buttons on the pill's other side look the same,
+   and show whether they're on by their icon alone (crossed out when off). */
+.pen-button,
+.pill-toggle {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -1050,8 +1077,18 @@ p {
     0 4px 16px rgba(0, 0, 0, 0.18);
   cursor: default;
 }
-.pen-button:hover {
+.pen-button:hover,
+.pill-toggle:hover {
   background: #f5f5f7;
+}
+.pill-toggle {
+  width: 36px;
+  padding: 0;
+}
+.pen-button:focus-visible,
+.pill-toggle:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 1px;
 }
 .pen-button.on {
   background: #ff453a;

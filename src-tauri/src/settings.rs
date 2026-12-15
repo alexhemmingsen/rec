@@ -38,6 +38,12 @@ pub struct Settings {
     pub annotations_stay: bool,
     /// Seconds a pen line stays before it fades (when they don't stay).
     pub annotation_delay_secs: u32,
+    /// Record your voice: the microphone button beside the Stop pill. As you
+    /// left it, so the next recording has your voice from its first second.
+    pub microphone: bool,
+    /// Show your camera in the bottom-right corner of the recording: the
+    /// camera button beside the Stop pill. As you left it.
+    pub camera: bool,
 }
 
 impl Default for Settings {
@@ -50,6 +56,8 @@ impl Default for Settings {
             onboarding_complete: false,
             annotations_stay: false,
             annotation_delay_secs: DEFAULT_ANNOTATION_DELAY_SECS,
+            microphone: false,
+            camera: false,
         }
     }
 }
@@ -121,6 +129,8 @@ mod tests {
         assert!(!s.onboarding_complete);
         assert!(!s.annotations_stay);
         assert_eq!(s.annotation_delay_secs, 3);
+        assert!(!s.microphone, "silent until you turn the microphone on");
+        assert!(!s.camera);
     }
 
     #[test]
@@ -135,6 +145,8 @@ mod tests {
             onboarding_complete: true,
             annotations_stay: true,
             annotation_delay_secs: 10,
+            microphone: true,
+            camera: true,
         };
         s.save(&path).unwrap();
         assert_eq!(Settings::load(&path), s);
@@ -160,6 +172,9 @@ mod tests {
         assert!(s.check_for_updates);
         assert!(!s.annotations_stay);
         assert_eq!(s.annotation_delay_secs, DEFAULT_ANNOTATION_DELAY_SECS);
+        // Settings from before the microphone and camera existed.
+        assert!(!s.microphone);
+        assert!(!s.camera);
     }
 
     #[test]

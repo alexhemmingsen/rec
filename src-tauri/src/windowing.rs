@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use rec_capture::{DisplayInfo, Rect};
 use serde::Serialize;
+use tauri::webview::{PermissionKind, PermissionResponse};
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 #[cfg(not(target_os = "macos"))]
 use tauri::{PhysicalPosition, PhysicalSize};
@@ -284,6 +285,18 @@ pub fn hide_overlays(app: &AppHandle) {
 #[serde(rename_all = "camelCase")]
 pub struct PillStarted {
     pub started_at_ms: i64,
+    /// The microphone and camera as you left them; they come on with the
+    /// recording.
+    pub microphone: bool,
+    pub camera: bool,
+}
+
+/// The microphone's or camera's button: on or off, and why it went off by
+/// itself.
+#[derive(Clone, Serialize)]
+pub struct DeviceState {
+    pub on: bool,
+    pub error: Option<String>,
 }
 
 pub fn ensure_pill(app: &AppHandle) -> tauri::Result<WebviewWindow> {
@@ -307,20 +320,73 @@ pub fn show_pill(app: &AppHandle, display: &DisplayInfo, started_at_ms: i64) -> 
         layout::to_pixels(frame, display),
         pill_level(),
     );
-    let _ = app.emit_to(PILL, "pill-started", PillStarted { started_at_ms });
+    let (microphone, camera) = {
+        let state = app.state::<crate::recorder::AppState>();
+        let settings = state.settings.lock().unwrap();
+        (settings.microphone, settings.camera)
+    };
+    let _ = app.emit_to(
+        PILL,
+        "pill-started",
+        PillStarted {
+            started_at_ms,
+            microphone,
+            camera,
+        },
+    );
     pill.show()
+}
+
+/// Tell the microphone's button whether it's on.
+pub fn show_microphone(app: &AppHandle, on: bool, error: Option<String>) {
+    let _ = app.emit_to(PILL, "microphone", DeviceState { on, error });
+}
+
+/// Show or hide the camera in the drawing window, and tell its button.
+pub fn show_camera(app: &AppHandle, on: bool, recording: bool, error: Option<String>) {
+    let _ = app.emit_to(CANVAS, "camera", on);
+    let _ = app.emit_to(PILL, "camera", DeviceState { on, error });
+    // Linux shows the drawing window only once it's needed (see
+    // `show_canvas`).
+    if on
+        && recording
+        && cfg!(target_os = "linux")
+        && let Some(canvas) = app.get_webview_window(CANVAS)
+    {
+        let _ = canvas.show();
+        // Only now can it let clicks through (see `pass_clicks_through`).
+        if !PEN_ON.load(Ordering::SeqCst) {
+            pass_clicks_through(&canvas);
+        }
+    }
 }
 
 pub fn ensure_canvas(app: &AppHandle) -> tauri::Result<WebviewWindow> {
     match app.get_webview_window(CANVAS) {
         Some(w) => Ok(w),
         None => {
-            let builder =
-                floating_builder(app, CANVAS, CANVAS_TITLE, true).inner_size(100.0, 100.0);
+            let builder = floating_builder(app, CANVAS, CANVAS_TITLE, true)
+                .inner_size(100.0, 100.0)
+                // The camera bubble: the camera button is the consent, so the
+                // web view doesn't ask again (it couldn't: the window lets
+                // clicks through). The system's own prompt still comes first.
+                .on_permission_request(|_, kind| match kind {
+                    PermissionKind::Camera => PermissionResponse::Allow,
+                    _ => PermissionResponse::Default,
+                });
             // Drawing shouldn't take the keyboard from the app being recorded.
             #[cfg(windows)]
             let builder = builder.focusable(false);
-            builder.build()
+            let canvas = builder.build()?;
+            // WebKitGTK has the camera off unless asked.
+            #[cfg(target_os = "linux")]
+            let _ = canvas.with_webview(|webview| {
+                use webkit2gtk::{SettingsExt, WebViewExt};
+                if let Some(settings) = WebViewExt::settings(&webview.inner()) {
+                    settings.set_enable_media_stream(true);
+                }
+            });
+            Ok(canvas)
         }
     }
 }
@@ -363,11 +429,18 @@ pub fn show_canvas(app: &AppHandle, display: &DisplayInfo, region_global: Rect) 
     );
     PEN_ON.store(false, Ordering::SeqCst);
     pass_clicks_through(&canvas);
-    let _ = app.emit_to(CANVAS, "canvas-reset", annotation_fade(app));
-    // Linux shows it only once the pen is used: a see-through window needs a
-    // compositor, and without one it would cover the recording.
-    if !cfg!(target_os = "linux") {
+    let start = canvas_start(app);
+    let camera = start.camera;
+    let _ = app.emit_to(CANVAS, "canvas-reset", start);
+    // Linux shows it only once the pen or the camera is used: a see-through
+    // window needs a compositor, and without one it would cover the
+    // recording.
+    if !cfg!(target_os = "linux") || camera {
         let _ = canvas.show();
+        if cfg!(target_os = "linux") {
+            // Only now can it let clicks through (see `pass_clicks_through`).
+            pass_clicks_through(&canvas);
+        }
     }
     log::info!(
         "drawing window over {region_global:?}: visible={:?} position={:?} size={:?}",
@@ -377,23 +450,26 @@ pub fn show_canvas(app: &AppHandle, display: &DisplayInfo, region_global: Rect) 
     );
 }
 
-/// How the pen's lines go away, sent to the drawing window as each recording
-/// starts.
+/// Sent to the drawing window as each recording starts: how the pen's lines
+/// go away, and whether to show the camera.
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct AnnotationFade {
+struct CanvasStart {
     /// Lines stay until the recording stops.
     stay: bool,
     /// Otherwise each line stays this long after you finish it, then fades.
     hold_ms: u64,
+    /// Your camera in the bottom-right corner.
+    camera: bool,
 }
 
-fn annotation_fade(app: &AppHandle) -> AnnotationFade {
+fn canvas_start(app: &AppHandle) -> CanvasStart {
     let state = app.state::<crate::recorder::AppState>();
     let settings = state.settings.lock().unwrap();
-    AnnotationFade {
+    CanvasStart {
         stay: settings.annotations_stay,
         hold_ms: u64::from(settings.effective_annotation_delay_secs()) * 1000,
+        camera: settings.camera,
     }
 }
 

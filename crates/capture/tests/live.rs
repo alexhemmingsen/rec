@@ -6,7 +6,8 @@
 use std::time::Duration;
 
 use rec_capture::{
-    Permission, RecordRequest, Recording, Rect, displays, output_dimensions, permission_status,
+    Device, Permission, RecordRequest, Recording, Rect, device_permission, displays,
+    output_dimensions, permission_status,
 };
 
 mod common;
@@ -33,6 +34,9 @@ fn records_a_region_of_the_main_display() {
         show_cursor: true,
         exclude: None,
         include_windows: Vec::new(),
+        // A silent sound track: the microphone stays off (turning it on
+        // would need a microphone and, on macOS, permission).
+        audio: true,
     })
     .unwrap();
     std::thread::sleep(Duration::from_millis(2000));
@@ -54,6 +58,19 @@ fn records_a_region_of_the_main_display() {
     assert_eq!((summary.width, summary.height), expected);
     assert!(summary.thumbnail.is_some());
     common::assert_mp4(&out, expected.0, expected.1, summary.duration.as_secs_f64());
+    common::assert_sound_track(&out);
+}
+
+#[test]
+fn reports_microphone_and_camera_permission() {
+    for device in [Device::Microphone, Device::Camera] {
+        let permission = device_permission(device);
+        if cfg!(target_os = "macos") {
+            assert_ne!(permission, Permission::NotRequired, "{device}");
+        } else {
+            assert_eq!(permission, Permission::NotRequired, "{device}");
+        }
+    }
 }
 
 #[test]

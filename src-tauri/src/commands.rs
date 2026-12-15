@@ -1,6 +1,6 @@
 //! Commands the web UI calls.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, State};
 use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_clipboard_manager::ClipboardExt;
@@ -44,17 +44,48 @@ pub struct AppInfo {
     pub annotations_stay: bool,
     /// Seconds a pen line stays before it fades.
     pub annotation_delay_secs: u32,
+    /// The microphone and camera buttons as you left them.
+    pub microphone: bool,
+    pub camera: bool,
+    /// Screen Recording permission.
     pub permission: &'static str,
+    pub microphone_permission: &'static str,
+    pub camera_permission: &'static str,
     pub recording_supported: bool,
     pub phase: &'static str,
 }
 
-fn permission_name() -> &'static str {
-    match rec_capture::permission_status() {
+fn name(permission: rec_capture::Permission) -> &'static str {
+    match permission {
         rec_capture::Permission::Granted => "granted",
         rec_capture::Permission::NotGranted => "notGranted",
         rec_capture::Permission::NotRequired => "notRequired",
     }
+}
+
+fn permission_name() -> &'static str {
+    name(rec_capture::permission_status())
+}
+
+/// The microphone or the camera, as the web UI names them.
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Device {
+    Microphone,
+    Camera,
+}
+
+impl From<Device> for rec_capture::Device {
+    fn from(d: Device) -> Self {
+        match d {
+            Device::Microphone => rec_capture::Device::Microphone,
+            Device::Camera => rec_capture::Device::Camera,
+        }
+    }
+}
+
+fn device_permission_name(device: rec_capture::Device) -> &'static str {
+    name(rec_capture::device_permission(device))
 }
 
 fn info(app: &AppHandle) -> AppInfo {
@@ -71,11 +102,15 @@ fn info(app: &AppHandle) -> AppInfo {
         pen_shortcut: recorder::pen_shortcut(&settings),
         annotations_stay: settings.annotations_stay,
         annotation_delay_secs: settings.effective_annotation_delay_secs(),
+        microphone: settings.microphone,
+        camera: settings.camera,
         shortcut: settings.shortcut,
         check_for_updates: settings.check_for_updates,
         onboarding_complete: settings.onboarding_complete,
         open_at_login: app.autolaunch().is_enabled().unwrap_or(false),
         permission: permission_name(),
+        microphone_permission: device_permission_name(rec_capture::Device::Microphone),
+        camera_permission: device_permission_name(rec_capture::Device::Camera),
         recording_supported: cfg!(any(target_os = "macos", windows, target_os = "linux")),
         phase: state.phase.lock().unwrap().name(),
     }
@@ -269,11 +304,79 @@ pub fn open_permission_settings(app: AppHandle) {
     }
 }
 
+/// Microphone or camera permission.
+#[tauri::command]
+pub fn device_permission(device: Device) -> &'static str {
+    device_permission_name(device.into())
+}
+
+/// "Grant access" for the microphone or camera: macOS's own prompt the first
+/// time (this waits for your answer); once you've said no, System Settings at
+/// that list, the only place it can change.
+#[tauri::command]
+pub async fn request_device_permission(app: AppHandle, device: Device) -> &'static str {
+    let device: rec_capture::Device = device.into();
+    let asked =
+        tauri::async_runtime::spawn_blocking(move || rec_capture::request_device_access(device))
+            .await;
+    match asked {
+        Ok(Ok(())) => {}
+        Ok(Err(rec_capture::CaptureError::DeviceDenied(_))) => open_device_list(&app, device),
+        Ok(Err(e)) => log::warn!("asking for {device}: {e}"),
+        Err(e) => log::warn!("asking for {device}: {e}"),
+    }
+    device_permission_name(device)
+}
+
+/// System Settings at the microphone or camera list.
+#[tauri::command]
+pub fn open_device_settings(app: AppHandle, device: Device) {
+    open_device_list(&app, device.into());
+}
+
+fn open_device_list(app: &AppHandle, device: rec_capture::Device) {
+    if !cfg!(target_os = "macos") {
+        return;
+    }
+    let list = match device {
+        rec_capture::Device::Microphone => "Privacy_Microphone",
+        rec_capture::Device::Camera => "Privacy_Camera",
+    };
+    let url = format!("x-apple.systempreferences:com.apple.preference.security?{list}");
+    if let Err(e) = app.opener().open_url(url, None::<&str>) {
+        log::error!("cannot open System Settings: {e}");
+    }
+}
+
 /// Turn the pen on or off while recording (the pen button in the Stop pill).
 #[tauri::command]
 pub fn set_pen(app: AppHandle, on: bool) {
     log::info!("pen {}", if on { "on" } else { "off" });
     crate::windowing::set_pen(&app, on);
+}
+
+/// Turn the microphone on or off (its button beside the Stop pill). Returns
+/// whether it's on; the error says why it couldn't come on.
+#[tauri::command]
+pub async fn set_microphone(app: AppHandle, on: bool) -> Result<bool, String> {
+    // The first time, macOS asks for permission and this waits for the answer.
+    tauri::async_runtime::spawn_blocking(move || recorder::set_microphone(&app, on))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// Show or hide your camera in the recording (its button beside the Stop
+/// pill).
+#[tauri::command]
+pub fn set_camera(app: AppHandle, on: bool) {
+    recorder::set_camera(&app, on, None);
+}
+
+/// The drawing window couldn't open the camera: the button goes off and
+/// says why.
+#[tauri::command]
+pub fn camera_failed(app: AppHandle, reason: String) {
+    recorder::set_camera(&app, false, Some(reason));
 }
 
 #[tauri::command]
@@ -306,6 +409,7 @@ pub async fn warm_up_capture() {
             show_cursor: false,
             exclude: None,
             include_windows: Vec::new(),
+            audio: false,
         };
         match rec_capture::Recording::start(request) {
             Ok(recording) => {

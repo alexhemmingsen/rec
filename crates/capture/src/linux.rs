@@ -6,21 +6,24 @@
 //!   time; Rec stores the portal's restore token so later recordings skip it.
 //!
 //! Encoding uses the first H.264 encoder GStreamer has (x264 from
-//! gstreamer1.0-plugins-ugly, OpenH264, or VA-API).
+//! gstreamer1.0-plugins-ugly, OpenH264, or VA-API). The sound track is an
+//! appsrc Rec feeds (AAC if GStreamer has an encoder, else Opus); the
+//! microphone is GStreamer's default audio source.
 
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::path::PathBuf;
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use gstreamer as gst;
 use gstreamer::prelude::*;
 use gstreamer_app as gst_app;
 
+use crate::audio::{AudioOut, AudioTrack, Clock, MicInput, SAMPLE_RATE};
 use crate::gst_pipeline::{self, PixelRect};
 use crate::{
-    CaptureError, DisplayInfo, Frame, Permission, RecordRequest, RecordingSummary, Rect, Result,
-    bgra_to_rgba_thumbnail, output_dimensions, target_bitrate,
+    CaptureError, Device, DisplayInfo, Frame, Permission, RecordRequest, RecordingSummary, Rect,
+    Result, bgra_to_rgba_thumbnail, output_dimensions, target_bitrate,
 };
 
 const THUMBNAIL_MAX_WIDTH: u32 = 640;
@@ -32,6 +35,113 @@ pub fn permission_status() -> Permission {
 
 pub fn request_permission() -> bool {
     true
+}
+
+/// Linux asks nothing of the app; a missing or blocked microphone or camera
+/// shows up as a failure to start it.
+pub fn device_permission(_device: Device) -> Permission {
+    Permission::NotRequired
+}
+
+pub fn request_device_access(_device: Device) -> Result<()> {
+    Ok(())
+}
+
+/// The microphone, through GStreamer. Dropping it stops it.
+struct Mic {
+    pipeline: gst::Pipeline,
+}
+
+impl Drop for Mic {
+    fn drop(&mut self) {
+        let _ = self.pipeline.set_state(gst::State::Null);
+    }
+}
+
+fn mic_err(e: impl std::fmt::Display) -> CaptureError {
+    CaptureError::Microphone(e.to_string())
+}
+
+/// Start the default microphone; its samples go to `input`.
+fn start_mic(input: MicInput) -> Result<Mic> {
+    gst::init().map_err(mic_err)?;
+    let pipeline = gst::parse::launch(&gst_pipeline::microphone())
+        .map_err(mic_err)?
+        .downcast::<gst::Pipeline>()
+        .map_err(|_| mic_err("not a pipeline"))?;
+    let sink = pipeline
+        .by_name("mic")
+        .and_then(|e| e.downcast::<gst_app::AppSink>().ok())
+        .ok_or_else(|| mic_err("the microphone's sink is missing"))?;
+    sink.set_callbacks(
+        gst_app::AppSinkCallbacks::builder()
+            .new_sample(move |sink| {
+                let sample = sink.pull_sample().map_err(|_| gst::FlowError::Eos)?;
+                if let Some(buffer) = sample.buffer()
+                    && let Ok(map) = buffer.map_readable()
+                {
+                    let samples: Vec<f32> = map
+                        .as_slice()
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .map(|b| f32::from_le_bytes(*b))
+                        .collect();
+                    input.push(&samples);
+                }
+                Ok(gst::FlowSuccess::Ok)
+            })
+            .build(),
+    );
+    let mic = Mic { pipeline };
+    mic.pipeline
+        .set_state(gst::State::Playing)
+        .map_err(mic_err)?;
+    // No microphone, or PulseAudio/PipeWire refusing: fail now, not silently.
+    if let Some(bus) = mic.pipeline.bus()
+        && let Some(msg) = bus.timed_pop_filtered(
+            gst::ClockTime::from_mseconds(500),
+            &[gst::MessageType::Error],
+        )
+        && let gst::MessageView::Error(e) = msg.view()
+    {
+        return Err(mic_err(e.error()));
+    }
+    log::info!("microphone on");
+    Ok(mic)
+}
+
+/// The sound track goes into the pipeline's `sound` appsrc, stamped with
+/// the pipeline's running time.
+struct SoundSource(gst_app::AppSrc);
+
+impl AudioOut for SoundSource {
+    fn write(&mut self, samples: &[f32], position: u64) -> std::result::Result<bool, String> {
+        let ns = |frames: u64| frames * 1_000_000_000 / SAMPLE_RATE as u64;
+        let mut buffer =
+            gst::Buffer::with_size(std::mem::size_of_val(samples)).map_err(|e| e.to_string())?;
+        {
+            let buffer = buffer.get_mut().ok_or("sound buffer in use")?;
+            buffer.set_pts(gst::ClockTime::from_nseconds(ns(position)));
+            buffer.set_duration(gst::ClockTime::from_nseconds(
+                ns(position + samples.len() as u64) - ns(position),
+            ));
+            let mut map = buffer.map_writable().map_err(|e| e.to_string())?;
+            for (dst, s) in map
+                .as_mut_slice()
+                .as_chunks_mut::<4>()
+                .0
+                .iter_mut()
+                .zip(samples)
+            {
+                *dst = s.to_le_bytes();
+            }
+        }
+        self.0
+            .push_buffer(buffer)
+            .map(|_| true)
+            .map_err(|e| format!("cannot write sound: {e:?}"))
+    }
 }
 
 pub fn is_wayland() -> bool {
@@ -211,6 +321,9 @@ pub struct Recording {
     height: u32,
     thumbnail: Option<Frame>,
     patch: Option<PathBuf>,
+    /// The sound track, and the appsrc it goes into.
+    audio: Option<AudioTrack>,
+    sound: Option<gst_app::AppSrc>,
     _portal: Option<PortalSession>,
 }
 
@@ -360,29 +473,66 @@ impl Recording {
                 "gdkpixbufoverlay missing: the Stop pill may show in a full-screen recording"
             );
         }
-        let description = gst_pipeline::pipeline(
-            &source,
-            request.fps,
-            out_w,
-            out_h,
-            cover.is_some() && can_cover,
-            &encoder,
-            parser,
-            &request.output.to_string_lossy(),
-        );
-        log::info!("pipeline: {description}");
-        let pipeline = gst::parse::launch(&description)
-            .map_err(gst_err)?
-            .downcast::<gst::Pipeline>()
-            .map_err(|_| CaptureError::Platform("not a pipeline".into()))?;
+        let audio_encoder = if request.audio {
+            let found = gst_pipeline::audio_encoder_description(|name| {
+                gst::ElementFactory::find(name).is_some()
+            });
+            if found.is_none() {
+                log::warn!("no AAC or Opus encoder: recording without a sound track");
+            }
+            found
+        } else {
+            None
+        };
+        let launch = |audio: Option<&str>| -> Result<gst::Pipeline> {
+            let description = gst_pipeline::pipeline(
+                &source,
+                request.fps,
+                out_w,
+                out_h,
+                cover.is_some() && can_cover,
+                &encoder,
+                parser,
+                audio,
+                &request.output.to_string_lossy(),
+            );
+            log::info!("pipeline: {description}");
+            gst::parse::launch(&description)
+                .map_err(gst_err)?
+                .downcast::<gst::Pipeline>()
+                .map_err(|_| CaptureError::Platform("not a pipeline".into()))
+        };
+        // An old mp4mux may not take the sound track's format: then record
+        // without one rather than not at all.
+        let pipeline = match audio_encoder.map(|a| launch(Some(a))) {
+            Some(Ok(p)) => p,
+            Some(Err(e)) => {
+                log::warn!("recording without a sound track: {e}");
+                launch(None)?
+            }
+            None => launch(None)?,
+        };
         let sink = pipeline
             .by_name("thumb")
             .and_then(|e| e.downcast::<gst_app::AppSink>().ok())
             .ok_or_else(|| CaptureError::Platform("thumbnail sink missing".into()))?;
+        let sound = pipeline
+            .by_name("sound")
+            .and_then(|e| e.downcast::<gst_app::AppSrc>().ok());
 
         log::info!("linux capture: pipeline built, starting");
         pipeline.set_state(gst::State::Playing).map_err(gst_err)?;
         let started = Instant::now();
+        // The sound track runs from the start, so mp4mux never waits on it.
+        let audio = sound.clone().map(|src| {
+            let clock_pipeline = pipeline.clone();
+            let clock: Clock = Arc::new(move || {
+                clock_pipeline
+                    .current_running_time()
+                    .map(|t| t.nseconds() as f64 / 1e9)
+            });
+            AudioTrack::start(clock, Box::new(SoundSource(src)))
+        });
         let bus = pipeline
             .bus()
             .ok_or_else(|| CaptureError::Platform("no bus".into()))?;
@@ -391,10 +541,12 @@ impl Recording {
             gst::ClockTime::from_mseconds(300),
             &[gst::MessageType::Error],
         ) {
+            drop(audio);
             let _ = pipeline.set_state(gst::State::Null);
-            if let gst::MessageView::Error(e) = msg.view() {
-                return Err(CaptureError::Platform(e.error().to_string()));
-            }
+            return Err(CaptureError::Platform(match msg.view() {
+                gst::MessageView::Error(e) => e.error().to_string(),
+                _ => "the recording pipeline failed to start".into(),
+            }));
         }
         log::info!("linux capture: playing, waiting for the first frame");
         let first = pull_first_frame(&sink, Duration::from_secs(3));
@@ -404,6 +556,7 @@ impl Recording {
         }
         let Some(first) = first else {
             log::info!("linux capture: no first frame");
+            drop(audio);
             let _ = pipeline.set_state(gst::State::Null);
             let _ = std::fs::remove_file(&request.output);
             return Err(CaptureError::NoFrames);
@@ -449,13 +602,54 @@ impl Recording {
             height: out_h,
             thumbnail,
             patch,
+            audio,
+            sound,
             _portal: portal,
         })
     }
 
-    pub fn stop(self) -> Result<RecordingSummary> {
+    /// Turn the microphone on or off. Off means silence in the sound track.
+    pub fn set_microphone(&mut self, on: bool) -> Result<()> {
+        let audio = self.audio.as_mut().ok_or(CaptureError::NoSoundTrack)?;
+        if on == audio.mic_on() {
+            return Ok(());
+        }
+        if on {
+            let mic = start_mic(audio.mic_input())?;
+            audio.set_mic(Some(Box::new(mic)));
+        } else {
+            audio.set_mic(None);
+            log::info!("microphone off");
+        }
+        Ok(())
+    }
+
+    pub fn microphone_on(&self) -> bool {
+        self.audio.as_ref().is_some_and(|a| a.mic_on())
+    }
+
+    /// Write the sound track up to now and close it, or (`write: false`)
+    /// just stop it.
+    fn finish_audio(&mut self, write: bool) {
+        let Some(audio) = self.audio.take() else {
+            return;
+        };
+        let end = write
+            .then(|| self.pipeline.current_running_time())
+            .flatten()
+            .map(|t| t.nseconds() as f64 / 1e9);
+        if let Err(e) = audio.finish(end) {
+            log::error!("sound track: {e}");
+        }
+        if let Some(src) = &self.sound {
+            let _ = src.end_of_stream();
+        }
+    }
+
+    pub fn stop(mut self) -> Result<RecordingSummary> {
         let duration = self.started.elapsed();
         log::info!("linux capture: stopping after {duration:?}");
+        self.finish_audio(true);
         // A closed valve drops events too, so the thumbnail branch would never
         // see EOS and the pipeline would never report it: open it first.
         if let Some(valve) = self.pipeline.by_name("firstframe") {
@@ -495,7 +689,8 @@ impl Recording {
         })
     }
 
-    pub fn cancel(self) {
+    pub fn cancel(mut self) {
+        self.finish_audio(false);
         let _ = self.pipeline.set_state(gst::State::Null);
         let _ = std::fs::remove_file(&self.path);
         if let Some(p) = &self.patch {

@@ -118,6 +118,8 @@ export function General({
           </div>
         )}
         <PermissionRow kind="screen" info={info} onInfo={onInfo} />
+        <PermissionRow kind="microphone" info={info} onInfo={onInfo} />
+        <PermissionRow kind="camera" info={info} onInfo={onInfo} />
         <div className="group-row">
           <div className="row-label">
             <span className="icon-rotate">

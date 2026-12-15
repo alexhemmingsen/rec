@@ -7,21 +7,29 @@ behaviour.
 ## Layout
 
 - `crates/capture/`: the `rec-capture` crate. Records one region of one
-  display to an H.264 MP4.
+  display to an H.264 MP4, with a sound track: the microphone while it's on,
+  silence otherwise.
   - `src/lib.rs`: platform-independent types and math (output size, bitrate,
     thumbnail conversion), with unit tests.
+  - `src/audio.rs`: the sound track, the same on every platform. A pump
+    thread writes it without gaps from the first frame, a little behind the
+    clock; microphone samples are placed by when they arrive. Unit tested.
+  - `src/mic.rs`: the microphone on macOS and Windows (cpal).
   - `src/macos/`: ScreenCaptureKit (`mod.rs`) feeding AVAssetWriter
-    (`writer.rs`). Rec's own windows are excluded from the capture.
+    (`writer.rs`, H.264 + AAC). Rec's own windows are excluded from the
+    capture.
   - `src/windows.rs`: Windows Graphics Capture + Media Foundation (through
     `windows-capture`), written at a constant 30 fps.
   - `src/linux.rs` + `src/gst_pipeline.rs`: GStreamer; `ximagesrc` on X11,
-    ScreenCast portal + `pipewiresrc` on Wayland.
+    ScreenCast portal + `pipewiresrc` on Wayland. The sound track is an
+    `appsrc`; the microphone is a GStreamer pipeline of its own.
 - `src-tauri/`: the Tauri app.
   - `recorder.rs`: the flow (shortcut → selection → recording → Stop →
     clipboard) and `AppState`.
   - `windowing.rs`: main window, one selection overlay per display, the Stop
-    pill. `macos.rs` holds the AppKit details (window levels, frames,
-    handing focus back).
+    pill, and the drawing window over the region (the pen's lines and the
+    camera bubble; it's in the video). `macos.rs` holds the AppKit details
+    (window levels, frames, handing focus back).
   - `commands.rs`: everything the web UI calls.
   - `settings.rs`, `history.rs`, `naming.rs`, `layout.rs`, `shortcut.rs`,
     `ffmpeg.rs`, `updater.rs`: small modules with unit tests.
@@ -77,6 +85,12 @@ Run the full build and test suite before every commit.
   process: the terminal when you run from a shell, Rec.app when launched from
   Finder. The live capture test is `#[ignore]`d for that reason:
   `cargo test -p rec-capture --test live -- --ignored`.
+- The microphone and camera need their own permission, for the same
+  responsible process. macOS also needs the usage strings in
+  `src-tauri/Info.plist`, and with the hardened runtime (notarized releases)
+  the entitlements in `src-tauri/Entitlements.plist`, or it denies them
+  without asking. The camera is opened by the drawing window's web view
+  (`getUserMedia`); `windowing::ensure_canvas` grants it there.
 - Sleeping displays aren't "active"; `displays()` falls back to the online
   list.
 - AppKit calls must run on the main thread: use `app.run_on_main_thread`.

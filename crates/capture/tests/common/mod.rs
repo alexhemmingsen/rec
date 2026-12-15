@@ -48,3 +48,32 @@ pub fn assert_mp4(path: &Path, width: u32, height: u32, duration: f64) {
         "ffprobe duration {d}, expected {duration}"
     );
 }
+
+/// The file has a mono 48 kHz sound track (AAC, or Opus on Linux without an
+/// AAC encoder), when ffprobe is installed.
+pub fn assert_sound_track(path: &Path) {
+    let Ok(out) = Command::new("ffprobe")
+        .args([
+            "-v",
+            "error",
+            "-select_streams",
+            "a:0",
+            "-show_entries",
+            "stream=codec_name,sample_rate,channels",
+            "-of",
+            "default=nw=1",
+        ])
+        .arg(path)
+        .output()
+    else {
+        eprintln!("ffprobe not found; skipped the sound track check");
+        return;
+    };
+    let info = String::from_utf8_lossy(&out.stdout).to_string();
+    assert!(
+        info.contains("codec_name=aac") || info.contains("codec_name=opus"),
+        "no sound track: {info}"
+    );
+    assert!(info.contains("sample_rate=48000"), "{info}");
+    assert!(info.contains("channels=1"), "{info}");
+}

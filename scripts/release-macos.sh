@@ -15,7 +15,8 @@
 #       `rcodesign encode-app-store-connect-api-key`). When set, REC_SIGN_P12
 #       must be the Apple Developer ID certificate: the app is signed with the
 #       hardened runtime, notarized and stapled, and Gatekeeper opens it
-#       without the "could not verify" warning.
+#       without the "could not verify" warning. The hardened runtime needs
+#       src-tauri/Entitlements.plist for the microphone and camera.
 #   TAURI_SIGNING_PRIVATE_KEY_PATH, TAURI_SIGNING_PRIVATE_KEY_PASSWORD
 #       updater signing key (minisign); its public key is in tauri.conf.json.
 set -euo pipefail
@@ -37,6 +38,7 @@ NOTARIZE=${REC_NOTARY_API_KEY:+yes}
 if [[ -n "${REC_SIGN_P12:-}" ]]; then
   echo "==> Signing with $REC_SIGN_P12${NOTARIZE:+ (hardened runtime, for notarization)}"
   "$RCODESIGN" sign --p12-file "$REC_SIGN_P12" --p12-password "${REC_SIGN_P12_PASSWORD:-}" \
+    --entitlements-xml-file src-tauri/Entitlements.plist \
     ${NOTARIZE:+--code-signature-flags runtime} "$APP"
   if [[ -n "$NOTARIZE" ]]; then
     echo "==> Notarizing the app"
@@ -44,7 +46,7 @@ if [[ -n "${REC_SIGN_P12:-}" ]]; then
   fi
 else
   echo "==> No certificate given: ad-hoc signing"
-  codesign --force --deep --sign - "$APP"
+  codesign --force --deep --sign - --entitlements src-tauri/Entitlements.plist "$APP"
 fi
 codesign --verify --deep --strict "$APP"
 codesign -dvv "$APP" 2>&1 | grep -E '^(Identifier|Authority|Signature)=' || true

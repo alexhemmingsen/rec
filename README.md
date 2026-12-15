@@ -21,7 +21,9 @@ Your agent reads the video with ffmpeg (or any tool it likes) and sees exactly w
 3. **Click Stop** on the small pill floating next to the region. The pill is never in the video.
 4. **Paste.** The MP4's absolute path is on your clipboard.
 
-Recordings are silent H.264 MP4s at full Retina sharpness and 30 fps, with the mouse pointer visible. They go to your Downloads folder, or a folder you pick.
+Next to Stop, a pen draws on the recording, and two buttons add you to it: the **microphone** records your voice for a voiceover, and the **camera** shows you in a circle in the bottom-right corner. Turn either on or off at any point; Rec remembers them for the next recording.
+
+Recordings are H.264 MP4s at full Retina sharpness and 30 fps, with the mouse pointer visible. The sound track is your voice while the microphone is on, and silent otherwise. They go to your Downloads folder, or a folder you pick.
 
 ## Download
 
@@ -42,7 +44,7 @@ Everything stays on your computer. There's no account, no cloud and no analytics
 ## The app
 
 - **Overview:** a short guide.
-- **Settings:** Screen Recording permission, the shortcut, the save folder, Launch Rec when starting device and the update check.
+- **Settings:** Screen Recording, Microphone and Camera permissions, the shortcut, the save folder, Launch Rec when starting device and the update check.
 - **History:** every recording with a thumbnail, date and length. Copy the path again, open it, show it in Finder, or delete it (it goes to the Trash). Rec never deletes anything on its own.
 
 Closing the window keeps Rec running, so the shortcut keeps working. Quit with ⌘Q.
@@ -59,7 +61,7 @@ One codebase ([Tauri 2](https://tauri.app) + Rust), with each platform's native 
 
 - **Wayland:** the system asks which screen to share the first time you record; Rec remembers the answer. Rec's own windows run through XWayland so the overlay and pill can be placed. The shortcut is also registered through the desktop's GlobalShortcuts portal (GNOME 48+, KDE Plasma 5.27+); how well that works depends on your desktop.
 - **Full-screen recordings:** X11 and Wayland can't leave one window out of a screen capture, so when the region fills the screen Rec covers the Stop pill's small area with what was there when recording started. The pill isn't in the video, but that patch doesn't update while recording.
-- **Encoder:** Rec needs an H.264 GStreamer encoder: x264 (`gstreamer1.0-plugins-ugly`) or OpenH264. The `.deb` pulls in what it needs; the AppImage bundles it.
+- **Encoder:** Rec needs an H.264 GStreamer encoder: x264 (`gstreamer1.0-plugins-ugly`) or OpenH264. The `.deb` pulls in what it needs; the AppImage bundles it. The sound track is AAC when GStreamer has an AAC encoder, otherwise Opus.
 
 ## Tested end to end
 

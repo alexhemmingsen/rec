@@ -13,6 +13,41 @@ pub const ENCODERS: &[(&str, &str)] = &[
     ("vaapih264enc", "vaapih264enc bitrate={kbps}"),
 ];
 
+/// Encoders to try for the sound track, best first, as (factory name,
+/// description): AAC where GStreamer has one, else Opus (in
+/// gstreamer1.0-plugins-base), which MP4 can carry too.
+pub const AUDIO_ENCODERS: &[(&str, &str)] = &[
+    ("fdkaacenc", "fdkaacenc bitrate=96000"),
+    ("avenc_aac", "avenc_aac bitrate=96000"),
+    ("voaacenc", "voaacenc bitrate=96000"),
+    ("opusenc", "opusenc bitrate=96000"),
+];
+
+/// The description for the first available sound track encoder.
+pub fn audio_encoder_description(available: impl Fn(&str) -> bool) -> Option<&'static str> {
+    AUDIO_ENCODERS
+        .iter()
+        .find(|(name, _)| available(name))
+        .map(|(_, description)| *description)
+}
+
+/// What Rec pushes into the sound track (and takes from the microphone):
+/// mono 48 kHz 32-bit float.
+pub const AUDIO_CAPS: &str = "audio/x-raw,format=F32LE,rate=48000,channels=1,layout=interleaved";
+
+/// How long (ns) `mp4mux` waits for the sound track: Rec writes it a little
+/// behind the clock (`audio::LATENCY`), in 20 ms steps.
+pub const AUDIO_SOURCE_LATENCY_NS: u64 = 300_000_000;
+
+/// The microphone: the system's default input, as [`AUDIO_CAPS`], into an
+/// appsink named `mic`.
+pub fn microphone() -> String {
+    format!(
+        "autoaudiosrc ! queue ! audioconvert ! audioresample ! {AUDIO_CAPS} \
+         ! appsink name=mic sync=false max-buffers=100 drop=true"
+    )
+}
+
 /// What goes between the encoder and `mp4mux`: `h264parse` when available
 /// (gstreamer1.0-plugins-bad), else x264's own AVC output. `None` when
 /// neither works.
@@ -83,7 +118,8 @@ pub fn pipewire_source(
 /// The whole pipeline: source → 30 fps → output size → an optional overlay
 /// (named `mask`, see [`exclude_pixels`]) → tee into the MP4 encoder and a
 /// full-size BGRA appsink (named `thumb`, behind a valve named `firstframe`)
-/// that hands over the first frame.
+/// that hands over the first frame. With `audio_encoder`, an appsrc named
+/// `sound` (taking [`AUDIO_CAPS`]) is the MP4's sound track.
 #[allow(clippy::too_many_arguments)]
 pub fn pipeline(
     source: &str,
@@ -93,6 +129,7 @@ pub fn pipeline(
     mask: bool,
     encoder: &str,
     parser: &str,
+    audio_encoder: Option<&str>,
     path: &str,
 ) -> String {
     let mask = if mask {
@@ -100,14 +137,22 @@ pub fn pipeline(
     } else {
         ""
     };
+    let sound = match audio_encoder {
+        Some(encoder) => format!(
+            " appsrc name=sound is-live=true format=time min-latency={AUDIO_SOURCE_LATENCY_NS} \
+             caps={AUDIO_CAPS} ! queue ! audioconvert ! audioresample ! {encoder} ! mux."
+        ),
+        None => String::new(),
+    };
     format!(
         "{source} ! queue ! videoconvert ! videorate ! video/x-raw,framerate={fps}/1 \
          ! videoscale ! video/x-raw,width={out_width},height={out_height},pixel-aspect-ratio=1/1 \
          {mask}! tee name=t \
-         t. ! queue ! videoconvert ! video/x-raw,format=I420 ! {encoder} ! {parser} \
-         ! mp4mux faststart=true ! filesink location={} \
+         t. ! queue ! videoconvert ! video/x-raw,format=I420 ! {encoder} ! {parser} ! mux. \
          t. ! queue leaky=downstream max-size-buffers=1 ! valve name=firstframe ! videoconvert \
-         ! video/x-raw,format=BGRA ! appsink name=thumb max-buffers=1 drop=true sync=false wait-on-eos=false",
+         ! video/x-raw,format=BGRA ! appsink name=thumb max-buffers=1 drop=true sync=false wait-on-eos=false\
+         {sound} \
+         mp4mux name=mux faststart=true ! filesink location={}",
         quote(path)
     )
 }
@@ -217,6 +262,7 @@ mod tests {
             true,
             "x264enc",
             "h264parse",
+            None,
             "/tmp/My Videos/rec \"1\".mp4",
         );
         assert!(p.contains("framerate=30/1"));
@@ -236,9 +282,56 @@ mod tests {
             false,
             "x264enc",
             "h264parse",
+            None,
             "/tmp/a.mp4",
         );
         assert!(!plain.contains("gdkpixbufoverlay"));
+        assert!(!plain.contains("appsrc"), "no sound track: {plain}");
+        assert!(plain.contains("h264parse ! mux."), "{plain}");
+        assert!(plain.contains("mp4mux name=mux faststart=true ! filesink"));
+    }
+
+    #[test]
+    fn the_sound_track_joins_the_same_mp4() {
+        let p = pipeline(
+            "videotestsrc",
+            30,
+            800,
+            600,
+            false,
+            "x264enc",
+            "h264parse",
+            Some("voaacenc bitrate=96000"),
+            "/tmp/a.mp4",
+        );
+        assert!(
+            p.contains("appsrc name=sound is-live=true format=time"),
+            "{p}"
+        );
+        assert!(p.contains(&format!("caps={AUDIO_CAPS}")), "{p}");
+        assert!(p.contains("voaacenc bitrate=96000 ! mux."), "{p}");
+        assert_eq!(p.matches("mp4mux").count(), 1, "{p}");
+    }
+
+    #[test]
+    fn picks_aac_before_opus_for_the_sound_track() {
+        assert_eq!(
+            audio_encoder_description(|n| n == "voaacenc" || n == "opusenc"),
+            Some("voaacenc bitrate=96000")
+        );
+        assert_eq!(
+            audio_encoder_description(|n| n == "opusenc"),
+            Some("opusenc bitrate=96000")
+        );
+        assert_eq!(audio_encoder_description(|_| false), None);
+    }
+
+    #[test]
+    fn the_microphone_comes_out_as_the_sound_track_format() {
+        let m = microphone();
+        assert!(m.starts_with("autoaudiosrc"));
+        assert!(m.contains(AUDIO_CAPS));
+        assert!(m.contains("appsink name=mic"));
     }
 
     #[test]

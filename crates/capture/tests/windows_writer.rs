@@ -59,6 +59,36 @@ fn fills_gaps_at_a_constant_frame_rate() {
 }
 
 #[test]
+fn writes_a_sound_track_alongside_the_video() {
+    let path = common::temp_path("with-sound.mp4");
+    let mut writer = Mp4Writer::with_audio(&path, 320, 240, 30).unwrap();
+    assert!(writer.has_audio_track());
+    let base = 50_000_000i64;
+    let rate = rec_capture::SAMPLE_RATE as u64;
+    let chunk = rate / 50;
+    let mut written = 0u64;
+    // 2 s of video, and a 440 Hz tone in 20 ms chunks alongside it.
+    for i in 0..60u32 {
+        assert!(
+            writer
+                .append(&frame(320, 240, i), base + i as i64 * 333_333)
+                .unwrap()
+        );
+        let until = (i as u64 + 1) * rate / 30;
+        while written + chunk <= until {
+            let tone: Vec<f32> = (written..written + chunk)
+                .map(|n| 0.5 * (n as f32 * 440.0 * std::f32::consts::TAU / rate as f32).sin())
+                .collect();
+            assert!(writer.append_audio(&tone, written).unwrap());
+            written += chunk;
+        }
+    }
+    writer.finish(Some(base + 20_000_000)).unwrap();
+    common::assert_mp4(&path, 320, 240, 2.033);
+    common::assert_sound_track(&path);
+}
+
+#[test]
 fn finishing_without_frames_reports_no_frames() {
     let path = common::temp_path("empty.mp4");
     let writer = Mp4Writer::new(&path, 64, 64, 30).unwrap();

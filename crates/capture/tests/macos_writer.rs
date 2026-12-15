@@ -136,6 +136,120 @@ fn writes_a_valid_h264_mp4() {
     std::fs::remove_file(&path).ok();
 }
 
+/// ffprobe's answer for one stream of `path`, if ffprobe is installed.
+fn ffprobe_stream(path: &Path, stream: &str, entries: &str) -> Option<String> {
+    let out = Command::new("ffprobe")
+        .args([
+            "-v",
+            "error",
+            "-select_streams",
+            stream,
+            "-show_entries",
+            entries,
+        ])
+        .args(["-of", "default=nw=1"])
+        .arg(path)
+        .output()
+        .ok()?;
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).to_string())
+}
+
+/// The loudest sample (0–1) in `from..to` seconds of the sound track, if
+/// ffmpeg is installed.
+fn peak(path: &Path, from: f64, to: f64) -> Option<f32> {
+    let out = Command::new("ffmpeg")
+        .args(["-v", "error", "-i"])
+        .arg(path)
+        .args(["-ss", &from.to_string(), "-to", &to.to_string()])
+        .args([
+            "-map", "0:a:0", "-ac", "1", "-ar", "48000", "-f", "f32le", "-",
+        ])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let samples = out
+        .stdout
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|b| f32::from_le_bytes(*b).abs());
+    Some(samples.fold(0.0, f32::max))
+}
+
+#[test]
+fn writes_a_sound_track_silent_then_with_a_voice() {
+    let path = temp_path("with-sound.mp4");
+    let (w, h) = (320usize, 240usize);
+    // Real time, as when recording: offline, AVAssetWriter holds the video
+    // back until the sound is a chunk ahead of it.
+    let mut writer = Mp4Writer::new(&path, w as u32, h as u32, 30, true).unwrap();
+    writer.add_audio_track().unwrap();
+    assert!(writer.has_audio_track());
+    let base = 5_000_000i64;
+    let rate = rec_capture::SAMPLE_RATE as u64;
+    // 3 s of video at 30 fps, and the sound track in 20 ms chunks alongside:
+    // silent for the first second, then a 440 Hz tone (the "voice").
+    let chunk = rate / 50;
+    let mut written = 0u64;
+    for i in 0..90i64 {
+        let frame = make_frame(w, h, i as usize);
+        append_blocking(&mut writer, &frame, unsafe {
+            CMTime::new(base + i * 20, 600)
+        });
+        let until = (i as u64 + 1) * rate / 30;
+        while written + chunk <= until {
+            let samples: Vec<f32> = (written..written + chunk)
+                .map(|n| {
+                    if n < rate {
+                        0.0
+                    } else {
+                        0.5 * (n as f32 * 440.0 * std::f32::consts::TAU / rate as f32).sin()
+                    }
+                })
+                .collect();
+            for _ in 0..500 {
+                if writer.append_audio(&samples, written).unwrap() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            written += chunk;
+        }
+    }
+    let end = unsafe { CMTime::new(base + 3 * 600, 600) };
+    let summary = writer.finish(Some(end)).unwrap();
+    assert!((summary.duration.as_secs_f64() - 3.0).abs() < 0.01);
+
+    let Some(audio) = ffprobe_stream(&path, "a:0", "stream=codec_name,sample_rate,channels") else {
+        eprintln!("ffprobe not found; skipped the sound track checks");
+        return;
+    };
+    assert!(audio.contains("codec_name=aac"), "{audio}");
+    assert!(audio.contains("sample_rate=48000"), "{audio}");
+    assert!(audio.contains("channels=1"), "{audio}");
+    let video = ffprobe_stream(&path, "v:0", "stream=codec_name").unwrap();
+    assert!(video.contains("codec_name=h264"), "{video}");
+    if let (Some(silent), Some(voice)) = (peak(&path, 0.1, 0.9), peak(&path, 1.2, 2.8)) {
+        assert!(silent < 0.01, "the first second is silent: peak {silent}");
+        assert!(voice > 0.3, "the tone is there after it: peak {voice}");
+    }
+    std::fs::remove_file(&path).ok();
+}
+
+#[test]
+fn the_sound_track_is_added_before_the_first_frame_only() {
+    let path = temp_path("late-sound.mp4");
+    let mut writer = Mp4Writer::new(&path, 64, 64, 30, false).unwrap();
+    let f = make_frame(64, 64, 0);
+    assert!(writer.append(&f, unsafe { CMTime::new(100, 600) }).unwrap());
+    assert!(writer.add_audio_track().is_err());
+    writer.cancel();
+}
+
 #[test]
 fn finishing_without_frames_reports_no_frames_and_leaves_no_file() {
     let path = temp_path("empty.mp4");

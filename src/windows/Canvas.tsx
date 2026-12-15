@@ -9,16 +9,19 @@ const FADE_MS = 600;
 
 type Point = { x: number; y: number };
 type Stroke = { points: Point[]; endedAt: number | null };
-/** Sent with each recording (Settings → Annotations): lines stay until Stop,
- * or each stays `holdMs` after you finish it, then fades. */
+/** How lines go away (Settings → Annotations): they stay until Stop, or each
+ * stays `holdMs` after you finish it, then fades. */
 type Fade = { stay: boolean; holdMs: number };
+/** Sent as each recording starts: the fade, and whether to show the camera. */
+type CanvasStart = Fade & { camera: boolean };
 
 /**
- * The pen: a see-through window exactly over the recorded region. While the
- * pen is on (the pen button in the Stop pill), drag to draw; each line stays
- * for a few seconds after you finish it, then fades out, or stays until the
- * recording stops if Settings say so. This window is in the video, so the
- * drawing is too.
+ * The pen and the camera: a see-through window exactly over the recorded
+ * region. While the pen is on (the pen button in the Stop pill), drag to
+ * draw; each line stays for a few seconds after you finish it, then fades
+ * out, or stays until the recording stops if Settings say so. While the
+ * camera is on (its button), your camera is in the bottom-right corner. This
+ * window is in the video, so the drawing and the camera are too.
  */
 export function Canvas() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -27,6 +30,7 @@ export function Canvas() {
   const frame = useRef<number | null>(null);
   const fade = useRef<Fade>({ stay: false, holdMs: 3000 });
   const [pen, setPen] = useState(false);
+  const [camera, setCamera] = useState(false);
 
   /** Draw every line; true while any are still to fade. */
   const draw = useCallback((): boolean => {
@@ -110,11 +114,17 @@ export function Canvas() {
           schedule();
         }
       }),
-      win.listen<Fade>("canvas-reset", (e) => {
-        fade.current = e.payload;
+      win.listen<CanvasStart>("canvas-reset", (e) => {
+        fade.current = { stay: e.payload.stay, holdMs: e.payload.holdMs };
         clear();
+        setCamera(e.payload.camera);
       }),
-      win.listen("canvas-clear", clear),
+      win.listen("canvas-clear", () => {
+        clear();
+        // The recording is over: the camera's light goes off.
+        setCamera(false);
+      }),
+      win.listen<boolean>("camera", (e) => setCamera(e.payload)),
     ];
     return () => {
       for (const s of subs) s.then((f) => f());
@@ -157,7 +167,66 @@ export function Canvas() {
         schedule();
       }}
     >
+      {camera && <CameraBubble />}
       <canvas ref={canvasRef} />
     </div>
+  );
+}
+
+/**
+ * Your camera, mirrored like a mirror, in a circle in the bottom-right
+ * corner. Opens the camera while shown and closes it when it goes. If the
+ * camera can't open, its button in the Stop pill goes off and says why.
+ */
+function CameraBubble() {
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const [playing, setPlaying] = useState(false);
+
+  useEffect(() => {
+    let stream: MediaStream | null = null;
+    let closed = false;
+    if (!navigator.mediaDevices?.getUserMedia) {
+      api.cameraFailed("This system's web view can't use the camera.");
+      return;
+    }
+    navigator.mediaDevices
+      .getUserMedia({ video: { width: { ideal: 640 }, height: { ideal: 640 }, facingMode: "user" }, audio: false })
+      .then((s) => {
+        if (closed) {
+          for (const t of s.getTracks()) t.stop();
+          return;
+        }
+        stream = s;
+        if (videoRef.current) videoRef.current.srcObject = s;
+        api.uiLog(`camera on: ${s.getVideoTracks()[0]?.label ?? "unknown"}`);
+      })
+      .catch((e: unknown) => {
+        if (closed) return;
+        const name = e instanceof DOMException ? e.name : "";
+        const reason =
+          name === "NotAllowedError"
+            ? "Rec may not use the camera. Allow it in your system's privacy settings."
+            : name === "NotFoundError"
+              ? "No camera was found."
+              : `The camera didn't start: ${e instanceof Error ? e.message : String(e)}`;
+        api.uiLog(`camera failed: ${name} ${String(e)}`);
+        api.cameraFailed(reason);
+      });
+    return () => {
+      closed = true;
+      if (stream) for (const t of stream.getTracks()) t.stop();
+      if (videoRef.current) videoRef.current.srcObject = null;
+    };
+  }, []);
+
+  return (
+    <video
+      ref={videoRef}
+      className={`camera-bubble${playing ? " playing" : ""}`}
+      autoPlay
+      muted
+      playsInline
+      onPlaying={() => setPlaying(true)}
+    />
   );
 }

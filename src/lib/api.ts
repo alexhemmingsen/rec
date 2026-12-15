@@ -4,6 +4,8 @@ import { invoke } from "@tauri-apps/api/core";
 import type { Platform } from "./shortcut";
 
 export type Permission = "granted" | "notGranted" | "notRequired";
+/** What Rec records besides the screen. */
+export type Device = "microphone" | "camera";
 export type Phase = "idle" | "selecting" | "recording" | "finishing";
 
 export interface AppInfo {
@@ -23,7 +25,13 @@ export interface AppInfo {
   annotationsStay: boolean;
   /** Seconds a pen line stays before it fades (1–60). */
   annotationDelaySecs: number;
+  /** The microphone and camera buttons beside the Stop pill, as you left them. */
+  microphone: boolean;
+  camera: boolean;
+  /** Screen Recording permission. */
   permission: Permission;
+  microphonePermission: Permission;
+  cameraPermission: Permission;
   recordingSupported: boolean;
   phase: Phase;
 }
@@ -56,6 +64,19 @@ export interface RecordingError {
   permission: boolean;
 }
 
+/** Sent to the Stop pill as a recording starts. */
+export interface PillStarted {
+  startedAtMs: number;
+  microphone: boolean;
+  camera: boolean;
+}
+
+/** The microphone's or camera's button: on or off, and why it went off by itself. */
+export interface DeviceState {
+  on: boolean;
+  error: string | null;
+}
+
 export const api = {
   appInfo: () => invoke<AppInfo>("get_app_info"),
   setShortcut: (accelerator: string) => invoke<AppInfo>("set_shortcut", { accelerator }),
@@ -73,7 +94,16 @@ export const api = {
   /** Onboarding: a throwaway capture, so macOS asks its screen-capture question now. */
   warmUpCapture: () => invoke<void>("warm_up_capture"),
   openPermissionSettings: () => invoke<void>("open_permission_settings"),
+  devicePermission: (device: Device) => invoke<Permission>("device_permission", { device }),
+  /** macOS's prompt the first time; System Settings once it's been refused. */
+  requestDevicePermission: (device: Device) => invoke<Permission>("request_device_permission", { device }),
+  openDeviceSettings: (device: Device) => invoke<void>("open_device_settings", { device }),
   setPen: (on: boolean) => invoke<void>("set_pen", { on }),
+  /** Resolves to whether the microphone is on; rejects with why it couldn't start. */
+  setMicrophone: (on: boolean) => invoke<boolean>("set_microphone", { on }),
+  setCamera: (on: boolean) => invoke<void>("set_camera", { on }),
+  /** The drawing window couldn't open the camera. */
+  cameraFailed: (reason: string) => invoke<void>("camera_failed", { reason }),
   relaunch: () => invoke<void>("relaunch"),
   checkFfmpeg: () => invoke<FfmpegStatus>("check_ffmpeg"),
   installFfmpeg: () => invoke<void>("install_ffmpeg"),

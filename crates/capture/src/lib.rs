@@ -10,11 +10,26 @@
 //! - Linux: GStreamer, with `ximagesrc` on X11 and the xdg-desktop-portal
 //!   ScreenCast API (PipeWire) on Wayland.
 //!
-//! The platform-independent parts (geometry, output sizing) live here so they
-//! can be unit tested everywhere.
+//! A recording can carry a sound track: the microphone while it's on (see
+//! [`Recording::set_microphone`]), silence while it's off. The microphone
+//! comes through cpal on macOS and Windows and GStreamer on Linux; the track
+//! itself is built in [`audio`], the same everywhere.
+//!
+//! The platform-independent parts (geometry, output sizing, the sound
+//! track's timing) live here so they can be unit tested everywhere.
 
 use std::path::PathBuf;
 use std::time::Duration;
+
+#[cfg_attr(
+    not(any(target_os = "macos", windows, target_os = "linux")),
+    allow(dead_code)
+)]
+mod audio;
+#[cfg(any(target_os = "macos", windows))]
+mod mic;
+
+pub use audio::SAMPLE_RATE;
 
 #[cfg(target_os = "macos")]
 mod macos;
@@ -116,6 +131,9 @@ pub struct RecordRequest {
     /// Rec's other windows are left out: the pen drawing over the region.
     /// macOS only; other platforms capture these windows anyway.
     pub include_windows: Vec<String>,
+    /// Give the video a sound track, so the microphone can be turned on
+    /// while recording. Silent while it's off.
+    pub audio: bool,
 }
 
 /// A small RGBA image, used for the History thumbnail.
@@ -137,6 +155,24 @@ pub struct RecordingSummary {
     pub frames: u64,
     /// A downscaled copy of the first frame, for a thumbnail.
     pub thumbnail: Option<Frame>,
+}
+
+/// What Rec records besides the screen. The microphone goes into the sound
+/// track; the camera is shown by the app's drawing window, but asks for
+/// permission the same way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Device {
+    Microphone,
+    Camera,
+}
+
+impl std::fmt::Display for Device {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Device::Microphone => "Microphone",
+            Device::Camera => "Camera",
+        })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -162,6 +198,12 @@ pub enum CaptureError {
     Unsupported,
     #[error("timed out waiting for {0}")]
     Timeout(&'static str),
+    #[error("{0} access is off for Rec")]
+    DeviceDenied(Device),
+    #[error("the microphone isn't available: {0}")]
+    Microphone(String),
+    #[error("this recording has no sound track")]
+    NoSoundTrack,
     #[error("{0}")]
     Platform(String),
 }
@@ -256,6 +298,20 @@ pub fn displays() -> Vec<DisplayInfo> {
     platform::displays()
 }
 
+/// Whether Rec may use the microphone or the camera.
+pub fn device_permission(device: Device) -> Permission {
+    platform::device_permission(device)
+}
+
+/// Make sure Rec may use the microphone or the camera. On macOS this shows
+/// the system prompt the first time and waits for the answer; once you've
+/// said no it fails with [`CaptureError::DeviceDenied`] without asking
+/// (only System Settings can change it then). Elsewhere there's nothing to
+/// ask.
+pub fn request_device_access(device: Device) -> Result<()> {
+    platform::request_device_access(device)
+}
+
 /// A recording in progress. Call [`Recording::stop`] to finish the file.
 pub struct Recording {
     inner: platform::Recording,
@@ -270,6 +326,17 @@ impl Recording {
         Ok(Recording {
             inner: platform::Recording::start(request)?,
         })
+    }
+
+    /// Turn the microphone on or off while recording. Off, the sound track
+    /// is silent. Fails when the recording has no sound track or the
+    /// microphone can't be used; the recording itself carries on.
+    pub fn set_microphone(&mut self, on: bool) -> Result<()> {
+        self.inner.set_microphone(on)
+    }
+
+    pub fn microphone_on(&self) -> bool {
+        self.inner.microphone_on()
     }
 
     /// Stop capturing and finish writing the MP4.
@@ -377,6 +444,7 @@ mod tests {
             show_cursor: true,
             exclude: None,
             include_windows: Vec::new(),
+            audio: false,
         })
         .err()
         .unwrap();

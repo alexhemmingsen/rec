@@ -433,6 +433,8 @@ pub fn start_recording(app: &AppHandle, display_id: u32, region: Rect) -> Result
         show_cursor: true,
         exclude,
         include_windows: vec![windowing::CANVAS_TITLE.to_string()],
+        // Always a sound track, so the microphone can come on at any point.
+        audio: true,
     };
 
     log::info!(
@@ -459,6 +461,14 @@ pub fn start_recording(app: &AppHandle, display_id: u32, region: Rect) -> Result
             match windowing::show_pill(app, &display, started_at_ms) {
                 Ok(()) => log::info!("Stop pill shown"),
                 Err(e) => log::error!("cannot show the Stop pill: {e}"),
+            }
+            // The microphone as you left it. Off the flow's thread: the first
+            // time, macOS asks for permission and waits for your answer.
+            if state.settings.lock().unwrap().microphone {
+                let app = app.clone();
+                std::thread::spawn(move || {
+                    let _ = set_microphone(&app, true);
+                });
             }
             let _ = app.emit("phase-changed", "recording");
             Ok(())
@@ -550,6 +560,74 @@ pub fn on_native_mouse(app: &AppHandle, kind: crate::macos::MouseKind, x: f64, y
             });
         }
     }
+}
+
+/// Change a setting and save it.
+fn remember(app: &AppHandle, f: impl FnOnce(&mut Settings)) {
+    let state = app.state::<AppState>();
+    let mut settings = state.settings.lock().unwrap();
+    f(&mut settings);
+    if let Err(e) = settings.save(&state.settings_path) {
+        log::error!("cannot save settings: {e}");
+    }
+}
+
+/// Why the microphone didn't come on, for the button's tooltip.
+fn microphone_message(err: &CaptureError) -> String {
+    match err {
+        CaptureError::DeviceDenied(_) => {
+            "Rec may not use the microphone. Allow it in Rec's General settings.".to_string()
+        }
+        CaptureError::NoSoundTrack => "This recording has no sound track.".to_string(),
+        other => format!("The microphone didn't start: {other}"),
+    }
+}
+
+/// Turn the microphone on or off: its button beside the Stop pill, or the
+/// start of a recording when it was on last time. Remembered for the next
+/// recording. When it can't come on, it stays off and the button says why.
+/// Returns whether it's on.
+pub fn set_microphone(app: &AppHandle, on: bool) -> Result<bool, String> {
+    let result = (|| {
+        if on {
+            // Before taking the lock: this may wait for macOS's prompt.
+            rec_capture::request_device_access(rec_capture::Device::Microphone)
+                .map_err(|e| microphone_message(&e))?;
+        }
+        let state = app.state::<AppState>();
+        let mut phase = state.phase.lock().unwrap();
+        match &mut *phase {
+            Phase::Recording { recording, .. } => recording
+                .set_microphone(on)
+                .map_err(|e| microphone_message(&e)),
+            // Not recording: it applies to the next one.
+            _ => Ok(()),
+        }
+    })();
+    let now_on = on && result.is_ok();
+    match &result {
+        Ok(()) => log::info!("microphone {}", if now_on { "on" } else { "off" }),
+        Err(e) => log::warn!("{e}"),
+    }
+    remember(app, |s| s.microphone = now_on);
+    windowing::show_microphone(app, now_on, result.as_ref().err().cloned());
+    result.map(|()| now_on)
+}
+
+/// Show or hide your camera in the corner of the recording: its button
+/// beside the Stop pill. Remembered for the next recording. `error` says
+/// why it went off by itself (the drawing window couldn't open the camera).
+pub fn set_camera(app: &AppHandle, on: bool, error: Option<String>) {
+    match &error {
+        Some(e) => log::warn!("camera: {e}"),
+        None => log::info!("camera {}", if on { "on" } else { "off" }),
+    }
+    remember(app, |s| s.camera = on);
+    let recording = matches!(
+        *app.state::<AppState>().phase.lock().unwrap(),
+        Phase::Recording { .. }
+    );
+    windowing::show_camera(app, on, recording, error);
 }
 
 /// When the current recording started, if one is running.

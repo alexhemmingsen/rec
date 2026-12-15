@@ -1,26 +1,57 @@
 import { useEffect, useState } from "react";
 import { api, type AppInfo, type Permission } from "../lib/api";
 import screenRecordingIcon from "../assets/icons/screen-recording.svg";
+import microphoneIcon from "../assets/icons/microphone.svg";
+import cameraIcon from "../assets/icons/camera.svg";
 
-export type PermissionKind = "screen";
+export type PermissionKind = "screen" | "microphone" | "camera";
 
-const KINDS = {
+type Kind = {
+  label: string;
+  icon: string;
+  current: (info: AppInfo) => Permission;
+  status: () => Promise<Permission>;
+  request: () => Promise<Permission>;
+  openSettings: () => Promise<void>;
+  restartAfterAsking: boolean;
+};
+
+const KINDS: Record<PermissionKind, Kind> = {
   screen: {
     label: "Screen recording permissions",
     icon: screenRecordingIcon,
-    current: (info: AppInfo) => info.permission,
+    current: (info) => info.permission,
     status: api.permissionStatus,
     request: api.requestScreenPermission,
     openSettings: api.openPermissionSettings,
     // macOS often only reports a new Screen Recording grant after a restart.
     restartAfterAsking: true,
   },
+  microphone: {
+    label: "Microphone permissions",
+    icon: microphoneIcon,
+    current: (info) => info.microphonePermission,
+    status: () => api.devicePermission("microphone"),
+    request: () => api.requestDevicePermission("microphone"),
+    openSettings: () => api.openDeviceSettings("microphone"),
+    restartAfterAsking: false,
+  },
+  camera: {
+    label: "Camera permissions",
+    icon: cameraIcon,
+    current: (info) => info.cameraPermission,
+    status: () => api.devicePermission("camera"),
+    request: () => api.requestDevicePermission("camera"),
+    openSettings: () => api.openDeviceSettings("camera"),
+    restartAfterAsking: false,
+  },
 };
 
 /**
  * A permission's status ("Granted" / "Not granted") and the action that fits
- * it. After asking for Screen Recording, "Restart Rec" appears too, since
- * macOS often only reports that grant after a restart.
+ * it: Screen Recording, the microphone or the camera. After asking for
+ * Screen Recording, "Restart Rec" appears too, since macOS often only
+ * reports that grant after a restart.
  */
 export function PermissionControl({
   kind,
