@@ -44,7 +44,9 @@ pub enum Phase {
         displays: Vec<DisplayInfo>,
     },
     Recording {
-        recording: Recording,
+        // Boxed: with its sound track, a recording is far larger than the
+        // other phases.
+        recording: Box<Recording>,
         path: PathBuf,
         started_at_ms: i64,
     },
@@ -446,7 +448,7 @@ pub fn start_recording(app: &AppHandle, display_id: u32, region: Rect) -> Result
             log::info!("recording started");
             let started_at_ms = Utc::now().timestamp_millis();
             *phase = Phase::Recording {
-                recording,
+                recording: Box::new(recording),
                 path,
                 started_at_ms,
             };
